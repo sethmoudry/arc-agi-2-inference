@@ -1,0 +1,2463 @@
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
+@@ -1,8 +1,9 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """Translate vLLM KV cache metadata for native offloading backends."""
+ 
++import os
+ from typing import TYPE_CHECKING
+ 
+ from vllm.utils.math_utils import round_up
+ from vllm.v1.core.kv_cache_utils import (
+@@ -145,8 +146,27 @@
+         # so its size is the total, not a per-tensor share.
+         total_gpu_kv_bytes = kv_cache_config.kv_cache_tensors[0].size
+         worker_kv_bytes_per_block = total_gpu_kv_bytes // kv_cache_config.num_blocks
+     elif kv_cache_config.num_blocks > 0:
++        worker_kv_bytes_per_block = sum(
++            _group_kv_bytes_per_block(group) for _, group in selected_groups
++        )
++    # EXP515: with the flag on, the worker uses the generic per-layer native path
++    # (actual per-layer GPU views, compact CPU allocation sized by the unpadded
++    # ref extent per tensor). In a packed DSv4 layout, groups OVERLAY the same
++    # backing allocation, so total_gpu_kv_bytes // num_blocks (the slab) is the
++    # slab per block, but the per-layer compact allocation sums each group's
++    # layers separately (~2x the slab). The slab sizing undersubscribes the CPU
++    # region and the worker pre-check fails. Size the CPU region CONSERVATIVELY
++    # as the sum of per-group padded bytes (each group counted separately) so the
++    # per-layer compact allocation fits. This is coherent on all ranks (the
++    # config is shared) and conservative: unpadded <= padded, so compact fits.
++    # This yields fewer CPU chunks for a fixed memory limit. With the flag off,
++    # preserve the stock slab sizing.
++    if (os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1"
++            and kv_cache_config.hisparse_host_num_blocks is None
++            and kv_cache_config.num_blocks > 0
++            and selected_groups):
+         worker_kv_bytes_per_block = sum(
+             _group_kv_bytes_per_block(group) for _, group in selected_groups
+         )
+ 
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
+@@ -58,8 +58,10 @@
+ )
+ from vllm.v1.outputs import KVConnectorOutput
+ from vllm.v1.request import Request, RequestStatus
+ 
++from vllm.v1.core import spec_reply_offload as exp482
++
+ logger = init_logger(__name__)
+ 
+ KV_LOAD_TIERS_KEY = "kv_load_tiers"
+ MATCHER_MEDIUM_KEY = "medium"
+@@ -631,8 +633,10 @@
+         # be freed before a request finishes).
+         self._block_id_to_pending_jobs: dict[int, set[int]] = {}
+ 
+         self._events_tracker = OffloadingEventsTracker(spec.kv_events_config)
++        if exp482.enabled(vllm_config):
++            exp482.configure_connector(self, spec, vllm_config, kv_cache_config)
+ 
+     def _maybe_observe_lookup_async_delay(
+         self, req_status: RequestOffloadState
+     ) -> None:
+@@ -945,8 +949,10 @@
+             num_hit_tokens,
+             num_computed_tokens,
+         )
+ 
++        if getattr(self, "_exp482_native", False):
++            return exp482.exact_hit(self, req_status, num_hit_tokens)
+         return num_hit_tokens
+ 
+     def _make_boundary_key(
+         self,
+@@ -1097,8 +1103,10 @@
+         self, request: Request, blocks: KVCacheBlocks, num_external_tokens: int
+     ):
+         if num_external_tokens == 0:
+             return
++        if getattr(self, "_exp482_native", False):
++            exp482.check_load_boundary(self, request, num_external_tokens)
+ 
+         req_status = self._req_status[request.request_id]
+ 
+         num_locally_computed_tokens = req_status.num_locally_computed_tokens
+@@ -1204,8 +1212,11 @@
+             keys=set(keys_to_load),
+             is_store=False,
+         )
+ 
++        if getattr(self, "_exp482_native", False):
++            exp482.record_load(self, load_job_id, num_locally_computed_tokens,
++                              num_cached_tokens, dst_block_ids, group_sizes, block_indices)
+         if self._chunks_being_loaded is not None:
+             self._chunks_being_loaded.update(keys_to_load)
+         req_status.partial_tail_boundary = None
+ 
+@@ -1263,8 +1274,10 @@
+ 
+     def _build_aligned_boundary_store_jobs(
+         self, handoffs: dict[str, list[tuple[int, int, int]]]
+     ) -> dict[int, TransferJob]:
++        if getattr(self, "_exp482_native", False):
++            return exp482.build_snapshot_jobs(self, (TransferJob, TransferJobStatus, GPULoadStoreSpec))
+         store_jobs: dict[int, TransferJob] = {}
+         num_groups = len(self.config.kv_group_configs)
+         config_idx_by_group = {
+             config.group_idx: idx
+@@ -1337,8 +1350,10 @@
+         self, scheduler_output: SchedulerOutput
+     ) -> dict[int, TransferJob]:
+         block_state = scheduler_output.kv_connector_block_state
+         handoffs = block_state.boundary_state_offloads if block_state else None
++        if getattr(self, "_exp482_native", False):
++            return self._build_aligned_boundary_store_jobs(handoffs or {})
+         if not handoffs:
+             return {}
+ 
+         store_jobs = self._build_aligned_boundary_store_jobs(handoffs)
+@@ -1501,8 +1516,11 @@
+     def _build_store_jobs(
+         self,
+         scheduler_output: SchedulerOutput,
+     ) -> dict[int, TransferJob]:
++        if getattr(self, "_exp482_native", False):
++            return exp482.build_attention_jobs(self, scheduler_output,
++                (TransferJob, TransferJobStatus, GPULoadStoreSpec))
+         blocks_per_chunk = self.config.blocks_per_chunk
+         store_jobs: dict[int, TransferJob] = {}
+         for req_id in chain(
+             scheduler_output.num_scheduled_tokens,
+@@ -1835,8 +1853,10 @@
+ 
+         While True, build_connector_meta() and update_connector_output()
+         continue to be called even when no requests are scheduled.
+         """
++        if getattr(self, "_exp482_native", False) and self._exp482_offers:
++            return True
+         return bool(self._jobs) or self.manager.has_pending_work()
+ 
+     def update_connector_output(self, connector_output: KVConnectorOutput):
+         """Update KVConnector state from worker-side connectors output.
+@@ -1912,8 +1932,10 @@
+                     self._remove_pending_job(
+                         job_id, job_status.deferred_fence_block_ids
+                     )
+ 
++            if getattr(self, "_exp482_native", False):
++                exp482.complete_job(self, job_id)
+             del self._jobs[job_id]
+             req_status.transfer_jobs.remove(job_id)
+             if req_status.finished_signaled and not req_status.transfer_jobs:
+                 del self._req_status[job_status.req_id]
+@@ -1989,8 +2011,10 @@
+         yield from self._events_tracker.take_events(self.manager.take_events())
+ 
+     def reset_cache(self) -> None:
+         """Reset the offloading manager cache, evicting all stored chunks."""
++        if getattr(self, "_exp482_native", False):
++            exp482.check_reset(self)
+         # reset_cache cannot be called in the middle of a schedule step
+         assert not self._current_batch_load_jobs
+         assert not self._current_batch_jobs_to_flush
+         assert not self._current_batch_allocated_block_ids
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/worker.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/worker.py
+@@ -1,8 +1,9 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ from collections import defaultdict
+ from dataclasses import replace
++import os
+ 
+ import torch
+ 
+ from vllm.config import VllmConfig
+@@ -33,8 +34,10 @@
+     LoadStoreSpec,
+     OffloadingSpec,
+     OffloadingWorker,
+ )
++
++from vllm.v1.core import spec_reply_offload as exp482
+ 
+ logger = init_logger(__name__)
+ 
+ 
+@@ -129,8 +132,12 @@
+                     ).page_size_bytes
+                 else:
+                     raise NotImplementedError
+ 
++        from vllm.v1.core import spec_reply_offload as exp482
++        if exp482.enabled(self.vllm_config):
++            exp482.check_worker_pages(tensors_per_block)
++
+         # Packed layouts (e.g. DSv4) interleave all layers within each manager
+         # block: a layer view's block stride exceeds its page size. Offload the
+         # whole packed block as a single transfer region.
+         packed_layer_name = next(
+@@ -144,23 +151,50 @@
+         if (
+             packed_layer_name is not None
+             and kv_cache_config.hisparse_host_num_blocks is None
+         ):
+-            (tensor,) = tensors_per_block[packed_layer_name]
+-            num_blocks = tensor.shape[0]
+-            block_stride = tensor.stride(0)
+-            packed_tensor = tensor.as_strided(
+-                (num_blocks, block_stride),
+-                (block_stride, 1),
+-                storage_offset=0,
+-            )
+-            self._init_worker(
+-                CanonicalKVCaches(
+-                    [CanonicalKVCacheTensor(packed_tensor, block_stride)],
+-                    [[CanonicalKVCacheRef(0, block_stride)] for _ in selected_groups],
+-                )
+-            )
+-            return
++            # EXP515: the stock packed fast path reconstructs one whole
++            # cross-layer slab at storage_offset=0 and forces every selected
++            # layer into tensor_idx=0 of that slab. That is unsafe for a MIXED
++            # layout where a normal recurrent (GDN/Mamba) view's base sits in a
++            # later band of a shared allocation: reconstructing the slab at
++            # offset 0 yields a bogus intra-block offset for that layer and
++            # submits an out-of-allocation pointer (G4 preflight failure
++            # 2026-10-26 11:57 EDT: "EXP515 layer slice escapes its slab block:
++            # language_model.model.layers.4.linear_attn").
++            #
++            # Robust fix: with the flag ON, skip the unsafe packed fast path and
++            # fall through to the generic per-layer native path below. That path
++            # already coalesces EXACT aliases by (data_ptr, stride), stores one
++            # CanonicalKVCacheTensor per actual per-layer 2D byte view
++            # (preserving its real storage_offset and row stride), and builds
++            # per-group refs of unpadded size with offset 0.
++            # compute_sub_block_ptrs uses each tensor's actual stride(0), so a
++            # packed layer's strided 2D view keeps its real cross-layer row
++            # stride. This handles packed views AND normal GDN bands without any
++            # inferred slab base.
++            #
++            # With the flag OFF, keep the stock packed fast path (whole-slab
++            # tensor, whole-page refs) so the disabled behavior is unchanged;
++            # check_worker_pages already refused the packed layout then.
++            if os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1":
++                pass  # fall through to the generic per-layer native path
++            else:
++                (tensor,) = tensors_per_block[packed_layer_name]
++                num_blocks = tensor.shape[0]
++                block_stride = tensor.stride(0)
++                packed_tensor = tensor.as_strided(
++                    (num_blocks, block_stride),
++                    (block_stride, 1),
++                    storage_offset=0,
++                )
++                self._init_worker(
++                    CanonicalKVCaches(
++                        [CanonicalKVCacheTensor(packed_tensor, block_stride)],
++                        [[CanonicalKVCacheRef(0, block_stride)] for _ in selected_groups],
++                    )
++                )
++                return
+ 
+         block_tensors: list[CanonicalKVCacheTensor] = []
+         block_data_refs: dict[str, list[CanonicalKVCacheRef]] = defaultdict(list)
+         # Layers that alias the same bytes (cache groups overlay each other) share
+@@ -214,8 +248,10 @@
+             group_data_refs=group_data_refs,
+         )
+ 
+         self._init_worker(canonical_kv_caches)
++        if exp482.enabled(self.vllm_config):
++            exp482.worker_registered(self, canonical_kv_caches, selected_group_ids)
+ 
+     def handle_preemptions(self, kv_connector_metadata: OffloadingConnectorMetadata):
+         assert self.worker is not None
+ 
+@@ -237,8 +273,10 @@
+         for job_id, src_spec, dst_spec in self._unsubmitted_store_jobs:
+             assert isinstance(src_spec, GPULoadStoreSpec)
+             success = self.worker.submit_store(job_id, src_spec, dst_spec)
+             assert success
++            if exp482.enabled(self.vllm_config):
++                exp482.worker_transfer(self, job_id, "store", "submitted", src_spec.block_ids)
+         self._unsubmitted_store_jobs.clear()
+ 
+         if kv_connector_metadata.jobs_to_flush:
+             self.worker.wait(kv_connector_metadata.jobs_to_flush)
+@@ -247,15 +285,19 @@
+         assert self.worker is not None
+         for job_id, src_spec, dst_spec in self._unsubmitted_store_jobs:
+             success = self.worker.submit_store(job_id, src_spec, dst_spec)
+             assert success
++            if exp482.enabled(self.vllm_config):
++                exp482.worker_transfer(self, job_id, "store", "submitted", src_spec.block_ids)
+         self._unsubmitted_store_jobs.clear()
+ 
+         for job_id, entry in metadata.load_jobs.items():
+             self._load_jobs[job_id] = entry.req_id
+             assert isinstance(entry.dst_spec, GPULoadStoreSpec)
+             success = self.worker.submit_load(job_id, entry.src_spec, entry.dst_spec)
+             assert success
++            if exp482.enabled(self.vllm_config):
++                exp482.worker_transfer(self, job_id, "load", "submitted", entry.dst_spec.block_ids)
+ 
+     def prepare_store_kv(self, metadata: OffloadingConnectorMetadata):
+         for job_id, entry in metadata.store_jobs.items():
+             if not self._is_store_writer:
+@@ -299,8 +341,10 @@
+                     transfer_result.transfer_size,
+                     transfer_result.transfer_time,
+                 )
+ 
++            if exp482.enabled(self.vllm_config):
++                exp482.worker_transfer(self, job_id, "load" if is_load else "store", "finished")
+             self._connector_worker_meta.mark_completed(job_id)
+             req_id = self._load_jobs.pop(job_id, None)
+             if req_id is not None:
+                 finished_recving.add(req_id)
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -40,8 +40,9 @@
+     exp429_enabled,
+     gdn_final_state_cache_enabled,
+     sync_post_output_cache_position,
+ )
++from vllm.v1.core import spec_reply_checkpoint as exp478
+ from vllm.v1.core.kv_cache_manager import KVCacheBlocks, KVCacheManager
+ from vllm.v1.core.kv_cache_metrics import KVCacheMetricsCollector
+ from vllm.v1.core.kv_cache_utils import KVCacheBlock
+ from vllm.v1.core.sched.interface import PauseState, SchedulerInterface
+@@ -93,8 +94,9 @@
+         mm_registry: MultiModalRegistry = MULTIMODAL_REGISTRY,
+         include_finished_set: bool = False,
+         log_stats: bool = False,
+     ) -> None:
++        self._exp478_spec_reply_checkpoint = exp478.spec_reply_checkpoint_enabled()
+         self.vllm_config = vllm_config
+         self.scheduler_config = vllm_config.scheduler_config
+         self._exp292_gdn_final_state_cache_enabled = (
+             gdn_final_state_cache_enabled()
+@@ -417,8 +419,11 @@
+         # In-flight requests still prefilling (prefill chunks + in-progress
+         # async KV loads). Their remaining-block reservation gates async loads.
+         self._inflight_prefills: set[Request] = set()
+ 
++        if self._exp478_spec_reply_checkpoint:
++            exp478.initialize(self)
++
+     def _mamba_block_aligned_split(
+         self,
+         request: Request,
+         num_new_tokens: int,
+@@ -643,8 +648,12 @@
+             ):
+                 # Async scheduling: Avoid scheduling an extra step when we are sure that
+                 # the previous step has reached request.max_tokens. We don't schedule
+                 # partial draft tokens since this prevents uniform decode optimizations.
++                req_index += 1
++                continue
++
++            if self._exp478_spec_reply_checkpoint and exp478.hold_request(self, request):
+                 req_index += 1
+                 continue
+ 
+             if self._exp429_boundary_hold and boundary_hold_needed(
+@@ -1534,8 +1543,11 @@
+         # Advance the fence only for non-empty steps (those that actually
+         # write KV and have their output processed later in update_from_output).
+         if self.defer_block_free and total_num_scheduled_tokens > 0:
+             self.sched_step_seq += 1
++
++        if self._exp478_spec_reply_checkpoint:
++            exp478.prepare(self, scheduler_output)
+ 
+         with record_function_or_nullcontext("schedule: update_after_schedule"):
+             self._update_after_schedule(scheduler_output)
+         return scheduler_output
+@@ -2108,8 +2120,14 @@
+                 request.status = RequestStatus.FINISHED_ERROR
+                 request.resumable = False
+                 stopped = True
+ 
++            if self._exp478_spec_reply_checkpoint:
++                exp478.complete(self, scheduler_output, request,
++                                len(generated_token_ids), stale=output_is_stale,
++                                worker_status=getattr(model_runner_output,
++                                    "exp478_spec_reply_checkpoint_status", {}).get(req_id))
++
+             # The ordinary scheduler has no post-forward cache hook. Under the
+             # exp292 flag, commit the processed prefix after output returns and
+             # before a finished request frees its state blocks. The async
+             # scheduler has its own hook after it drains output placeholders.
+--- a/vllm/v1/core/single_type_kv_cache_manager.py
++++ b/vllm/v1/core/single_type_kv_cache_manager.py
+@@ -892,8 +892,20 @@
+             and num_tokens == request.num_computed_tokens
+             and request.num_prompt_tokens < num_tokens <= request.num_tokens
+         ):
+             boundary_tokens = num_tokens // hash_block_size * hash_block_size
++        if getattr(self, "_exp478_spec_reply_checkpoint", False):
++            # CPU output delivery commits tokens in FIFO order. Queued
++            # forwards can still affect computed/placeholders. Cap the KV
++            # prefix at the committed list minus its unprocessed bonus token.
++            # Draft attention keeps its existing one-hash-unit replay margin.
++            committed = request.num_tokens - int(
++                request.num_tokens > request.num_prompt_tokens
++            )
++            boundary_tokens = (
++                min(num_tokens, committed)
++                // hash_block_size * hash_block_size
++            )
+         if boundary_tokens == 0 or boundary_tokens > num_tokens:
+             return
+         if boundary_tokens % self.block_size == 0:
+             return
+@@ -2135,8 +2147,11 @@
+                 for entry in self._pending_boundary_state_offloads
+                 if entry[0] != request_id
+             ]
+         blocks = super().pop_blocks_for_free(request_id)
++        if getattr(self, "_exp478_spec_reply_checkpoint", False):
++            from vllm.v1.core.spec_reply_checkpoint import take_owned_blocks
++            blocks = take_owned_blocks(self, request_id) + blocks
+         if retained_tail is None:
+             return blocks
+         # Freed last, so the copy a follow-up request resumes at is evicted last.
+         return [retained_tail, *blocks]
+@@ -2251,8 +2266,15 @@
+                 kv_cache_group_id=self.kv_cache_group_id,
+                 block_size=self.block_size,
+                 replace_existing_hashes=True,
+             )
++
++        if (getattr(self, "_exp478_spec_reply_checkpoint", False)
++                and self.num_speculative_blocks > 0
++                and request.num_computed_tokens > request.num_prompt_tokens):
++            # Speculative live slots are not checkpoints. EXP478 publishes a
++            # separate accepted-prefix snapshot after its output fence drains.
++            return None
+ 
+         generated_boundary: int | None = None
+         generated_state_block_idx: int | None = None
+         if (
+--- /dev/null
++++ b/vllm/v1/core/spec_reply_checkpoint.py
+@@ -0,0 +1,398 @@
++# SPDX-License-Identifier: Apache-2.0
++"""EXP478: CPU rules and ownership for accepted MTP reply snapshots.
++
++No vLLM, torch, or CUDA import is needed to test this module.
++"""
++import json
++import logging
++import os
++
++ENV_NAME = "EXP478_SPEC_REPLY_CHECKPOINT"
++logger = logging.getLogger(__name__)
++
++
++def spec_reply_checkpoint_enabled() -> bool:
++    value = os.environ.get(ENV_NAME, "0")
++    if value not in {"0", "1"}:
++        raise ValueError(f"{ENV_NAME} must be 0 or 1, got {value!r}")
++    return value == "1"
++
++
++def next_boundary(start: int, prompt: int, unit: int) -> int:
++    if unit <= 0:
++        raise ValueError("checkpoint unit must be positive")
++    return (max(start, prompt) // unit + 1) * unit
++
++
++def drain_needed(*, computed: int, prompt: int, in_flight: int,
++                 placeholders: int, width: int, unit: int) -> bool:
++    """Drain before a possible boundary window. Never shorten a draft window."""
++    if not (in_flight or placeholders) or computed < prompt:
++        return False
++    lower = computed - max(in_flight, placeholders)
++    return next_boundary(lower, prompt, unit) <= computed + width
++
++
++def checkpoint_copy_bias(*, start: int, scheduled: int, drafts: int,
++                         sampled: int, boundary: int,
++                         allow_no_mtp: bool = False) -> int | None:
++    """Select only a causal state within the accepted verification prefix.
++
++    A window consumes the old bonus token and D drafts. M sampled tokens
++    mean M-1 accepted drafts. State column j contains tokens through C+1+j.
++    The newly sampled bonus token is NOT part of any state in this window.
++    """
++    if drafts < 0 or scheduled != drafts + 1 or not 1 <= sampled <= scheduled:
++        return None
++    if drafts == 0 and not allow_no_mtp:
++        return None
++    bias = boundary - start - 1
++    if not 0 <= bias < sampled:
++        return None
++    return bias
++
++
++def commit_reason(*, start: int, scheduled: int, drafts: int, sampled: int,
++                  boundary: int, computed: int, request_tokens: int,
++                  prompt: int, in_flight: int, placeholders: int,
++                  stale: bool, error: bool,
++                  allow_no_mtp: bool = False) -> str:
++    if stale or error:
++        return "stale_or_error"
++    if in_flight or placeholders:
++        return "not_drained"
++    bias = checkpoint_copy_bias(start=start, scheduled=scheduled, drafts=drafts,
++                                sampled=sampled, boundary=boundary,
++                                allow_no_mtp=allow_no_mtp)
++    if bias is None:
++        return "rejected_boundary"
++    if computed != start + sampled:
++        return "position_mismatch"
++    if not prompt < boundary <= min(computed, request_tokens):
++        return "not_committed"
++    return "ready"
++
++
++def v2_commit_reason(*, status, boundary: int, scheduled: int, drafts: int,
++                     sampled: int, request_tokens: int, prompt: int,
++                     stale: bool, error: bool,
++                     allow_no_mtp: bool = False) -> tuple[str, int | None]:
++    """Check one FIFO output without using later queued token positions.
++
++    The worker returns (actual_start << 32) | copied_boundary in one int64.
++    A zero low word means that no state was copied. The committed request
++    contains one unprocessed bonus token after this output. Later queued
++    forwards change computed/placeholders, but not this committed token list.
++    """
++    if stale or error:
++        return "stale_or_error", None
++    if not isinstance(status, int) or status <= 0:
++        return "worker_not_confirmed", None
++    start, copied = divmod(status, 1 << 32)
++    if start < prompt or request_tokens - 1 != start + sampled:
++        return "position_mismatch", start
++    if boundary <= start or boundary > start + scheduled:
++        return "outside_window", start
++    if checkpoint_copy_bias(start=start, scheduled=scheduled, drafts=drafts,
++                            sampled=sampled, boundary=boundary,
++                            allow_no_mtp=allow_no_mtp) is None:
++        return "rejected_boundary", start
++    if copied != boundary:
++        return "worker_not_confirmed", start
++    return "ready", start
++
++
++def initialize(scheduler) -> None:
++    """Reject unsupported flag-on configurations before any forward runs."""
++    cfg = scheduler.vllm_config
++    spec = cfg.speculative_config
++    allow_no_mtp = (
++        os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1"
++        and spec is None
++        and scheduler.num_spec_tokens == 0
++    )
++    managers = scheduler.kv_cache_manager.coordinator.single_type_managers
++    groups = [m for m in managers if hasattr(m, "num_speculative_blocks")]
++    # Keep the root named-condition report. Follow-up 1 adds V2 and PLE
++    # short-conv support without weakening the other safety conditions.
++    native_offload = False
++    if (os.environ.get(ENV_NAME, "0") == "1"
++            and getattr(scheduler.cache_config, "kv_offloading_size", None) is not None):
++        from vllm.v1.core import spec_reply_offload as exp482
++        native_offload = exp482.native_config_supported(cfg, scheduler.cache_config)
++    conditions = {
++        "spec_mtp": allow_no_mtp or (spec is not None and spec.method == "mtp"),
++        "single_module_mtp": allow_no_mtp or (
++            spec is not None and not spec.use_multi_module_mtp()),
++        # Every MP worker receives the same SchedulerOutput and logical block
++        # IDs. Each builds copy buffers from its local ForwardContext. Worker
++        # status collectives fence TP copies and reject rank disagreement.
++        # Keep supported sizes explicit until each topology has a GPU check.
++        "tp_supported": cfg.parallel_config.tensor_parallel_size in {1, 2, 4},
++        "pp1": cfg.parallel_config.pipeline_parallel_size == 1,
++        "mp_executor": cfg.parallel_config.distributed_executor_backend == "mp",
++        "dp1": getattr(cfg.parallel_config, "data_parallel_size", 1) == 1,
++        "dcp1": getattr(cfg.parallel_config, "decode_context_parallel_size", 1) == 1,
++        "pcp1": getattr(cfg.parallel_config, "prefill_context_parallel_size", 1) == 1,
++        "single_node": getattr(cfg.parallel_config, "nnodes", 1) == 1,
++        "no_dbo": not getattr(cfg.parallel_config, "enable_dbo", False),
++        # vLLM uses 0 as its default disabled value and 1 as a single batch.
++        "ubatch_off": getattr(cfg.parallel_config, "ubatch_size", 0) in {0, 1},
++        "no_batch_sharded_sampling": not getattr(
++            cfg.parallel_config, "enable_batch_sharded_sampling", False),
++        "no_kv_offload": native_offload or (
++            getattr(scheduler.cache_config, "kv_offloading_size", None) is None
++            and getattr(cfg, "kv_transfer_config", None) is None),
++        "one_sampled_token": scheduler.num_sampled_tokens_per_step == 1,
++        "spec_tokens": allow_no_mtp or scheduler.num_spec_tokens > 0,
++        "fixed_drafts": scheduler.dynamic_sd_lookup is None,
++        "no_adaptive_verification": not getattr(spec, "enable_adaptive_verification", False),
++        "exp292": bool(scheduler._exp292_gdn_final_state_cache_enabled),
++        "prefix_caching": bool(scheduler.cache_config.enable_prefix_caching),
++        "mamba_partial_hit": bool(scheduler.mamba_partial_cache_hit),
++        "no_reprefill_tail": scheduler.kv_cache_manager.coordinator.num_reprefillable_tokens == 0,
++        "exp317": os.environ.get("EXP317_REPLY_END_PREFIX_CACHE", "0") == "1",
++        "no_recoverssm": os.environ.get("VLLM_ARC3_GDN_RECOVERSSM", "0") == "0",
++        "state_groups": bool(groups),
++        "shared_state_schedule": len({m.block_size for m in groups}) <= 1,
++    }
++    for i, m in enumerate(groups):
++        mamba_type = getattr(m.kv_cache_spec, "mamba_type", None)
++        conditions[f"g{i}_align"] = m.mamba_cache_mode == "align"
++        conditions[f"g{i}_state_type"] = getattr(mamba_type, "name", mamba_type) in {"GDN_ATTN", "SHORT_CONV"}
++        conditions[f"g{i}_spec_blocks"] = m.num_speculative_blocks == scheduler.num_spec_tokens
++        conditions[f"g{i}_alignment"] = m.cache_hit_alignment_tokens == scheduler.hash_block_size
++        conditions[f"g{i}_block_multiple"] = m.block_size % scheduler.hash_block_size == 0
++        conditions[f"g{i}_shared_pool"] = m.block_pool is scheduler.kv_cache_manager.block_pool
++    attention_managers = [m for m in managers
++                          if type(m).__name__ == "FullAttentionManager"]
++    detail = {"tensor_parallel_size": cfg.parallel_config.tensor_parallel_size,
++              "expert_parallel": bool(getattr(cfg.parallel_config,
++                                               "enable_expert_parallel", False)),
++              "data_parallel_size": getattr(cfg.parallel_config, "data_parallel_size", 1),
++              "decode_context_parallel_size": getattr(
++                  cfg.parallel_config, "decode_context_parallel_size", 1),
++              "prefill_context_parallel_size": getattr(
++                  cfg.parallel_config, "prefill_context_parallel_size", 1),
++              "nnodes": getattr(cfg.parallel_config, "nnodes", 1),
++              "num_spec_tokens": scheduler.num_spec_tokens,
++              "hash_block_size": scheduler.hash_block_size,
++              "reprefill": scheduler.kv_cache_manager.coordinator.num_reprefillable_tokens,
++              "groups": [{"group_id": m.kv_cache_group_id, "mode": m.mamba_cache_mode,
++                          "type": str(getattr(m.kv_cache_spec, "mamba_type", None)),
++                          "spec_blocks": m.num_speculative_blocks, "block": m.block_size,
++                          "align_tokens": m.cache_hit_alignment_tokens} for m in groups],
++              "attention_groups": [{"group_id": m.kv_cache_group_id,
++                                    "block": m.block_size,
++                                    "eagle": m.use_eagle}
++                                   for m in attention_managers]}
++    supported = all(conditions.values())
++    if not supported:
++        failed = sorted(k for k, v in conditions.items() if not v)
++        raise ValueError(f"{ENV_NAME}=1 requires MRV1 or MRV2, MP, TP1/2/4, "
++                         "PP/DP/PCP/DCP=1, single-node, "
++                         "no DBO/ubatching, batch-sharded sampling, or KV offload, single-module "
++                         "MTP, fixed drafts, align GDN/SHORT_CONV, fine hash hits, EXP292/317, "
++                         f"and no RecoverSSM or re-prefillable KV tail; failed={failed} detail={detail}")
++    if native_offload:
++        exp482.bind_scheduler(scheduler)
++    if os.environ.get("EXP502_OFFLOAD_TRACE", "0") == "1":
++        from vllm.v1.core import spec_reply_offload as exp482
++        exp482.bind_trace_scheduler(scheduler)
++    scheduler._exp478_managers = groups
++    scheduler._exp478_no_mtp_checkpoint = allow_no_mtp
++    for manager in groups:
++        manager._exp478_spec_reply_checkpoint = True
++        manager._exp478_pending = {}
++        manager._exp478_pending_v2 = {}
++        manager._exp478_retained = {}
++    # Single-module draft KV has the same append-only accepted prefix as
++    # target KV. Keep the coordinator's existing EAGLE replay margin.
++    for manager in attention_managers:
++        manager._exp478_spec_reply_checkpoint = True
++    # Use the existing FIFO completion fence for abort and preemption too.
++    # A detached snapshot can still receive a write after an abort.
++    scheduler.defer_block_free = True
++    logger.info("EXP478_SPEC_REPLY_CHECKPOINT %s", json.dumps(dict(
++        detail, event="initialized", runner="v2" if scheduler.use_v2_model_runner else "v1"),
++        sort_keys=True))
++
++
++def hold_request(scheduler, request) -> bool:
++    if scheduler.use_v2_model_runner:
++        # V2 reads the actual start on the GPU and returns it with the copy
++        # acknowledgement. Separate destinations need no scheduling wait.
++        return False
++    if any(request.request_id in m._exp478_pending
++           for m in scheduler._exp478_managers):
++        return True
++    return drain_needed(
++        computed=request.num_computed_tokens, prompt=request.num_prompt_tokens,
++        in_flight=request.num_in_flight_tokens,
++        placeholders=request.num_output_placeholders,
++        width=1 + scheduler.num_spec_tokens, unit=scheduler.hash_block_size)
++
++
++def prepare(scheduler, output) -> None:
++    """Reserve separate destinations after admission and all preemptions.
++
++    SchedulerOutput is a normal dataclass sent by pickle in the MP executor.
++    Add this attribute only in flag-on steps that carry a snapshot. No field
++    or serialized payload changes in the flag-off path.
++    """
++    plans = {}
++    pool = scheduler.kv_cache_manager.block_pool
++    managers = scheduler._exp478_managers
++    for req_id, scheduled in output.num_scheduled_tokens.items():
++        request = scheduler.requests[req_id]
++        start = request.num_computed_tokens
++        drafts = len(output.scheduled_spec_decode_tokens.get(req_id, ()))
++        if ((not scheduler.use_v2_model_runner
++             and (request.num_in_flight_tokens or request.num_output_placeholders))
++                or start < request.num_prompt_tokens or drafts != scheduler.num_spec_tokens
++                or scheduled != drafts + 1):
++            continue
++        lower = start
++        if scheduler.use_v2_model_runner:
++            lower -= max(request.num_in_flight_tokens, request.num_output_placeholders)
++        boundary = next_boundary(lower, request.num_prompt_tokens,
++                                 scheduler.hash_block_size)
++        if boundary > start + scheduled:
++            continue
++        if pool.get_num_free_blocks() < len(managers):
++            logger.info("EXP478_SPEC_REPLY_CHECKPOINT %s", json.dumps(
++                {"event": "no_free_snapshot_blocks", "request_id": req_id}))
++            continue
++        blocks = pool.get_new_blocks(len(managers))
++        destinations = {m.kv_cache_group_id: b.block_id
++                        for m, b in zip(managers, blocks)}
++        ticket = (scheduler.sched_step_seq, boundary, start, scheduled,
++                  drafts, destinations)
++        for manager, block in zip(managers, blocks):
++            if scheduler.use_v2_model_runner:
++                key = (req_id, scheduler.sched_step_seq)
++                assert key not in manager._exp478_pending_v2
++                manager._exp478_pending_v2[key] = (ticket, block)
++                stats = manager._exp292_final_state_cache_stats.setdefault(req_id, {})
++                stats["exp478_planned"] = stats.get("exp478_planned", 0) + 1
++                depth = sum(k[0] == req_id for k in manager._exp478_pending_v2)
++                stats["exp478_pending_peak"] = max(stats.get("exp478_pending_peak", 0), depth)
++            else:
++                assert req_id not in manager._exp478_pending
++                manager._exp478_pending[req_id] = (ticket, block)
++        plans[req_id] = ticket
++    if plans:
++        output.exp478_spec_reply_checkpoints = plans
++
++
++def complete(scheduler, output, request, sampled: int, *, stale: bool,
++             worker_status=None) -> None:
++    req_id = request.request_id
++    accepted_status = None
++    if isinstance(worker_status, tuple) and len(worker_status) == 2:
++        worker_status, accepted_status = worker_status
++    if getattr(scheduler, "_exp482_native_offload", False):
++        from vllm.v1.core import spec_reply_offload as exp482
++        exp482.record_accepted_output(scheduler, output, request, sampled,
++                                     stale=stale, worker_status=worker_status,
++                                     accepted_status=accepted_status)
++    ticket = getattr(output, "exp478_spec_reply_checkpoints", {}).get(req_id)
++    if ticket is None:
++        return
++    seq, boundary, start, scheduled, drafts, destinations = ticket
++    if scheduler.use_v2_model_runner:
++        reason, actual_start = v2_commit_reason(
++            status=worker_status, boundary=boundary, scheduled=scheduled,
++            drafts=drafts, sampled=sampled, request_tokens=request.num_tokens,
++            prompt=request.num_prompt_tokens, stale=stale,
++            error=request.status.name in {"FINISHED_ERROR", "PREEMPTED"},
++            allow_no_mtp=getattr(scheduler, "_exp478_no_mtp_checkpoint", False))
++    else:
++        actual_start = start
++        reason = commit_reason(
++            start=start, scheduled=scheduled, drafts=drafts, sampled=sampled,
++            boundary=boundary, computed=request.num_computed_tokens,
++            request_tokens=request.num_tokens, prompt=request.num_prompt_tokens,
++            in_flight=request.num_in_flight_tokens,
++            placeholders=request.num_output_placeholders, stale=stale,
++            error=request.status.name in {"FINISHED_ERROR", "PREEMPTED"},
++            allow_no_mtp=getattr(scheduler, "_exp478_no_mtp_checkpoint", False))
++    for manager in scheduler._exp478_managers:
++        pending_map = (manager._exp478_pending_v2 if scheduler.use_v2_model_runner
++                       else manager._exp478_pending)
++        pending_key = (req_id, seq) if scheduler.use_v2_model_runner else req_id
++        pending = pending_map.get(pending_key)
++        if pending is None or pending[0] != ticket:
++            # Preemption/abort already moved this allocation to deferred frees.
++            continue
++        _, block = pending_map.pop(pending_key)
++        stats = manager._exp292_final_state_cache_stats.setdefault(req_id, {})
++        stats["exp478_" + reason] = stats.get("exp478_" + reason, 0) + 1
++        if reason == "ready":
++            key = manager.block_pool.cache_partial_block(
++                request=request, block=block, num_tokens=boundary,
++                kv_cache_group_id=manager.kv_cache_group_id,
++                block_size=manager.block_size, replace_existing_hashes=True)
++            if key is not None:
++                manager.cached_blocks_this_step.add(key)
++                manager._pending_boundary_state_offloads.append(
++                    (req_id, manager.kv_cache_group_id, block, boundary))
++                if getattr(scheduler, "_exp482_native_offload", False):
++                    from vllm.v1.core import spec_reply_offload as exp482
++                    exp482.queue_snapshot(scheduler, manager, request, block, boundary)
++                # Pin two consecutive snapshots. EAGLE's attention replay
++                # margin can make the newest boundary unavailable for lookup.
++                retained = manager._exp478_retained.setdefault(req_id, [])
++                retained.append(block)
++                if len(retained) > 2:
++                    manager.block_pool.free_blocks([retained.pop(0)])
++                if boundary % manager.block_size:
++                    stats["partial_registered"] = stats.get("partial_registered", 0) + 1
++                stats["latest_boundary_tokens"] = boundary
++                stats["exp478_registered"] = stats.get("exp478_registered", 0) + 1
++                continue
++        manager.block_pool.free_blocks([block])
++    logger.info("EXP478_SPEC_REPLY_CHECKPOINT %s", json.dumps(
++        {"event": reason, "request_id": req_id, "seq": seq,
++         "start": actual_start, "planned_start": start,
++         "boundary": boundary, "sampled": sampled,
++         "in_flight": request.num_in_flight_tokens,
++         "placeholders": request.num_output_placeholders,
++         "drafts": drafts}, sort_keys=True))
++
++
++def take_owned_blocks(manager, req_id):
++    """Return snapshot ownership to the existing deferred-free path."""
++    blocks = manager._exp478_retained.pop(req_id, [])
++    for key in list(manager._exp478_pending_v2):
++        if key[0] == req_id:
++            blocks.append(manager._exp478_pending_v2.pop(key)[1])
++    pending = manager._exp478_pending.pop(req_id, None)
++    if pending is not None:
++        blocks.append(pending[1])
++    # The existing free path reverses this list. Evict the newest snapshot last.
++    return blocks[::-1]
++
++
++def finish_v2_output(async_output) -> None:
++    """Read copy status only after AsyncOutput has waited for its copy event."""
++    output = async_output.model_runner_output
++    values = getattr(async_output, "_exp478_status_np", None)
++    if values is None:
++        return
++    rows = values.tolist()
++    if getattr(values, "ndim", 1) == 2:
++        if values.shape != (len(output.req_ids), 2):
++            raise RuntimeError("EXP515 accepted-boundary status shape differs")
++        status = dict(zip(output.req_ids, (tuple(row) for row in rows)))
++        invalid = any(value < 0 for row in rows for value in row)
++    else:
++        status = dict(zip(output.req_ids, rows))
++        invalid = any(value < 0 for value in status.values())
++    output.exp478_spec_reply_checkpoint_status = status
++    # These references protect per-step pinned and GPU buffers until the copy
++    # event completes. Never send GPU tensors back to the scheduler.
++    del output._exp478_copy_owner
++    del async_output._exp478_status_np
++    if invalid:
++        raise RuntimeError(f"EXP478 V2 checkpoint metadata mismatch: {status}")
+--- /dev/null
++++ b/vllm/v1/core/spec_reply_offload.py
+@@ -0,0 +1,684 @@
++# SPDX-License-Identifier: Apache-2.0
++"""EXP482 v2: committed, whole-page native CPU offload.
++
++Fine and raw prompt recurrent states remain GPU-only. Never export a partial attention
++page: its unused bytes can hold rejected drafts. This module imports no GPU
++library. The connector supplies its stock transfer and job types.
++"""
++from __future__ import annotations
++
++from dataclasses import dataclass
++import json
++import logging
++import math
++import os
++import time
++
++logger = logging.getLogger(__name__)
++FLAG = "EXP478_SPEC_REPLY_CHECKPOINT"
++EXP515_FLAG = "EXP515_PACKED_NATIVE_OFFLOAD"
++ACCEPTED_FLAG = "EXP515_ACCEPTED_TOKEN_OFFLOAD"
++
++
++def enabled(config):
++    cache = config.cache_config
++    return (os.environ.get(FLAG, "0") == "1"
++            and getattr(cache, "kv_offloading_size", None) is not None
++            and getattr(cache, "kv_offloading_backend", "native") == "native")
++
++
++def native_config_supported(config, cache):
++    """Only the built-in native CPU connector is an exception to EXP480."""
++    transfer = getattr(config, "kv_transfer_config", None)
++    size = getattr(cache, "kv_offloading_size", None)
++    extra = getattr(transfer, "kv_connector_extra_config", {}) or {}
++    return (os.environ.get(FLAG, "0") == "1"
++            and isinstance(size, (int, float)) and not isinstance(size, bool)
++            and math.isfinite(size) and size > 0
++            and getattr(cache, "kv_offloading_backend", "native") == "native"
++            and getattr(transfer, "kv_connector", None) == "OffloadingConnector"
++            and getattr(transfer, "kv_role", "kv_both") == "kv_both"
++            and not getattr(transfer, "kv_connector_module_path", None)
++            and extra.get("spec_name", "CPUOffloadingSpec") == "CPUOffloadingSpec"
++            and not extra.get("spec_module_path")
++            and not extra.get("cache_policy_module_path")
++            and not extra.get("canonical_layout", False)
++            and extra.get("blocks_per_chunk", 1) == 1
++            and "block_size" not in extra
++            and os.environ.get("VLLM_USE_SIMPLE_KV_OFFLOAD", "0") == "0")
++
++
++def configure_connector(connector, spec, config, kv_config):
++    if not native_config_supported(config, config.cache_config):
++        raise ValueError("EXP482 requires the built-in native CPU OffloadingConnector")
++    if (type(spec).__name__ != "CPUOffloadingSpec"
++            or spec.blocks_per_chunk != 1 or spec.replicated_layout
++            or spec.config.canonical_layout
++            or connector.config.num_workers != config.parallel_config.tensor_parallel_size):
++        raise ValueError("EXP482 requires one block per chunk and rank-local native pages")
++    selected = {g.group_idx for g in connector.config.kv_group_configs}
++    if selected != set(kv_config.prefix_cacheable_group_ids):
++        raise ValueError("EXP482 requires all prefix-cacheable groups in native offload")
++    for group in connector.config.kv_group_configs:
++        kv_spec = group.kv_cache_spec
++        name = type(kv_spec).__name__
++        if name == "MambaSpec":
++            # Recurrent group: export only sanitized aligned snapshots. GDN and
++            # SHORT_CONV both use align-mode Mamba caches with a COW source, so
++            # the open speculative tail is never exported.
++            kind = getattr(kv_spec.mamba_type, "name", kv_spec.mamba_type)
++            good = (kind in {"GDN_ATTN", "SHORT_CONV"}
++                    and getattr(kv_spec, "mamba_cache_mode", "none") == "align"
++                    and group.requires_cow_source)
++        else:
++            # Attention group: FullAttentionSpec or its MLAAttentionSpec
++            # subclass (DSv4 compressed cache and the fp8 e4m3 indexer share
++            # this class with different cache_role). Both are prefix-cacheable
++            # and never need a COW source. CircularBufferSpec (QSA ring) is NOT
++            # prefix-cacheable, so it never enters kv_group_configs; if it did,
++            # the selected != prefix_cacheable_group_ids guard above would fire.
++            good = name in ("FullAttentionSpec", "MLAAttentionSpec") and not group.requires_cow_source
++        if (not good or group.tokens_per_block != group.tokens_per_chunk
++                or group.tokens_per_block % connector.config.tokens_per_hash):
++            raise ValueError("EXP482 unsupported native cache group: " + str(group.group_idx))
++    # These native pages contain only committed inputs. The EXP515 store
++    # planner excludes the D+1 mutable token tail before whole-page flooring.
++    # Applying a second, whole-page EAGLE drop at lookup can move the hit
++    # behind the only accepted recurrent snapshot and turn every hit into a
++    # miss. Keep the legacy drop when EXP515 is off.
++    groups = connector.config.kv_group_configs
++    if os.environ.get(EXP515_FLAG, "0") == "1":
++        groups = tuple(group._replace(is_eagle_group=False)
++                       if getattr(group, "is_eagle_group", False) else group
++                       for group in groups)
++    connector.config = connector.config._replace(
++        supports_partial_tail=False, kv_group_configs=groups)
++    connector._exp482_native = True
++    connector._exp482_pool = None
++    connector._exp482_offers = []
++    connector._exp482_offer_ids = set()
++    connector._exp482_pins = {}
++    logger.info("EXP482_OFFLOAD %s", json.dumps({"event": "initialized",
++        "workers": connector.config.num_workers, "partial_tail": False,
++        "groups": [g.group_idx for g in connector.config.kv_group_configs],
++        "recurrent_groups": [g.group_idx for g in connector.config.kv_group_configs if g.requires_cow_source],
++        "block_sizes": [g.tokens_per_block for g in connector.config.kv_group_configs]}, sort_keys=True))
++
++
++def bind_scheduler(scheduler):
++    connector = scheduler.connector
++    native = getattr(connector, "connector_scheduler", None)
++    if (type(connector).__name__ != "OffloadingConnector"
++            or native is None or not getattr(native, "_exp482_native", False)):
++        raise ValueError("EXP482 native offload guard was not installed")
++    pool = scheduler.kv_cache_manager.block_pool
++    managers = scheduler.kv_cache_manager.coordinator.single_type_managers
++    for group in native.config.kv_group_configs:
++        manager = managers[group.group_idx]
++        if (manager.block_size != group.tokens_per_block
++                or manager.kv_cache_group_id != group.group_idx
++                or manager.block_pool is not pool):
++            raise ValueError("EXP482 scheduler/native group block sizes or pools differ")
++    if scheduler.hash_block_size != native.config.tokens_per_hash:
++        raise ValueError("EXP482 scheduler/native hash units differ")
++    native._exp482_pool = pool
++    # The native store planner uses this count to protect the speculative
++    # attention tail. The scheduler owns the authoritative mode-specific value.
++    native._exp482_num_spec_tokens = scheduler.num_spec_tokens
++    native._exp515_accepted_token_offload = accepted_boundary_enabled(native)
++    scheduler._exp482_native_offload = True
++    scheduler._exp482_offload = native
++
++
++def committed_tokens(request):
++    """Prior completed inputs. Exclude the unprocessed sampled bonus token.
++
++    num_computed_tokens includes queued work. Subtract outstanding work,
++    then cap at the accepted token list. On preemption this becomes zero.
++    This deliberately does not include the step about to run.
++    """
++    done = request.num_computed_tokens - max(request.num_in_flight_tokens,
++                                            request.num_output_placeholders)
++    return max(0, min(done, request.num_tokens - 1))
++
++
++def accepted_boundary_enabled(native):
++    """Opt-in accepted-output proof. Keep the validated no-MTP path intact."""
++    return (os.environ.get(EXP515_FLAG, "0") == "1"
++            and os.environ.get(ACCEPTED_FLAG, "0") == "1"
++            and getattr(native, "_exp482_num_spec_tokens", 0) > 0)
++
++
++def record_accepted_output(scheduler, output, request, sampled, *, stale=False,
++                           worker_status=None, accepted_status=None):
++    """Publish the target input frontier only after its FIFO output completes.
++
++    The scheduler has removed rejected drafts and appended accepted output IDs
++    before this hook runs. The final sampled token is an unprocessed bonus.
++    No queued position or planned verification width can advance this proof.
++    """
++    native = getattr(scheduler, "_exp482_offload", None)
++    if native is None or not getattr(native, "_exp515_accepted_token_offload", False):
++        return
++    invalid = stale or getattr(request.status, "name", "") in {"FINISHED_ERROR", "PREEMPTED"}
++    req_id = request.request_id
++    scheduled = output.num_scheduled_tokens.get(req_id, 0)
++    drafts = len(output.scheduled_spec_decode_tokens.get(req_id, ()))
++    seq = scheduler.processed_step_seq
++    old = getattr(request, "_exp515_accepted_frontier", None)
++    generation = getattr(request, "num_preemptions", 0)
++    if getattr(request, "_exp515_accepted_generation", generation) != generation:
++        old = None
++        request._exp515_accepted_frontier = None
++    if invalid:
++        request._exp515_accepted_frontier = None
++        return
++    # A non-final prefill has no verifier result. It cannot publish a frontier.
++    if sampled == 0:
++        return
++    end = request.num_tokens - 1
++    invalid = (not isinstance(sampled, int) or isinstance(sampled, bool)
++               or not 1 <= sampled <= drafts + 1 or scheduled < sampled
++               or end < request.num_prompt_tokens or seq <= 0
++               or (old is not None and (seq <= old[0] or end < old[1])))
++    # Every new-mode output needs the worker's actual start/end acknowledgement.
++    if (not isinstance(accepted_status, int) or isinstance(accepted_status, bool)
++            or accepted_status <= 0):
++        invalid = True
++    else:
++        actual_start, actual_end = divmod(accepted_status, 1 << 32)
++        invalid = invalid or actual_start > actual_end or actual_end != end
++    if worker_status is not None:
++        if not isinstance(worker_status, int) or worker_status < 0:
++            invalid = True
++        elif worker_status > 0:
++            start, copied = divmod(worker_status, 1 << 32)
++            invalid = invalid or end != start + sampled or copied > end
++    if invalid:
++        request._exp515_accepted_frontier = None
++        return
++    request._exp515_accepted_frontier = (seq, end)
++    request._exp515_accepted_generation = generation
++    trace_event("accepted_output_boundary", request_id=req_id, seq=seq,
++                boundary=end, generation=generation, sampled=sampled, drafts=drafts,
++                scheduled=scheduled, actual_start=actual_start, worker_confirmed=True)
++
++
++def accepted_prefix_tokens(native, request):
++    """Cap export at a completed target output, never at draft input rows."""
++    cap = committed_tokens(request)
++    if not getattr(native, "_exp515_accepted_token_offload", False):
++        return cap
++    proof = getattr(request, "_exp515_accepted_frontier", None)
++    if (proof is None or cap <= 0
++            or getattr(request, "_exp515_accepted_generation", None)
++            != getattr(request, "num_preemptions", 0)):
++        return 0
++    return max(0, min(cap, proof[1], request.num_tokens - 1))
++
++
++def gpu_key(request, group, boundary, hash_unit):
++    if boundary <= 0 or boundary % hash_unit:
++        return None
++    idx = boundary // hash_unit - 1
++    if idx >= len(request.block_hashes):
++        return None
++    # This is the native BlockHashWithGroupId / OffloadKey byte encoding.
++    return request.block_hashes[idx] + group.to_bytes(4, "big", signed=False)
++
++
++def valid_source(pool, block, key, boundary, *, recurrent):
++    if block.is_null or key is None:
++        return False
++    if not pool.cached_block_hash_to_block.contain(key, block.block_id):
++        return False  # Also rejects a freed/reallocated raw hand-off (ABA).
++    if block.block_hash_num_tokens != boundary:
++        return False
++    return True
++
++
++@dataclass
++class Offer:
++    request: object
++    group: int
++    block: object
++    boundary: int
++    key: bytes
++    identity: tuple
++
++
++def queue_snapshot(scheduler, manager, request, block, boundary):
++    """Queue only sanitized detached reply snapshots, never prompt pages."""
++    native = scheduler._exp482_offload
++    if boundary <= request.num_prompt_tokens or boundary % manager.block_size:
++        return  # Prompt pages and partial pages are not safe recurrent sources.
++    _queue(native, request, manager.kv_cache_group_id, block, boundary)
++
++
++def _queue(native, request, group, block, boundary):
++    key = gpu_key(request, group, boundary, native.config.tokens_per_hash)
++    identity = (id(request), group, block.block_id, boundary)
++    if identity in native._exp482_offer_ids:
++        return
++    if not valid_source(native._exp482_pool, block, key, boundary, recurrent=True):
++        return
++    # Own a separate reference before the request can finish or shed snapshots.
++    native._exp482_pool.touch([block])
++    native._exp482_offer_ids.add(identity)
++    native._exp482_offers.append(Offer(request, group, block, boundary, key, identity))
++
++
++def capture_finish(scheduler, request):
++    """Refuse raw prompt recurrent pages; detached snapshots use queue_snapshot."""
++    del scheduler, request
++
++
++def capture_handoffs(scheduler, handoffs):
++    """Refuse stock Mamba handoffs because their conv speculative tail is raw."""
++    del scheduler, handoffs
++
++
++
++def _issue(native, status, items, types):
++    """Issue stock TransferJobs. Each item already owns one source pin."""
++    TransferJob, TransferJobStatus, GPULoadStoreSpec = types
++    pool = native._exp482_pool
++    order = {group.group_idx: i for i, group in enumerate(native.config.kv_group_configs)}
++    items = sorted(items, key=lambda item: (order[item[0]], item[2]))
++    keys = [item[3] for item in items]
++    transferred = set()
++    try:
++        for group, block, boundary, key in items:
++            status.req_context.set_offload_key_position(key, boundary)
++        if len(set(keys)) != len(keys):
++            raise ValueError("EXP482 duplicate keys in one native store")
++        if status.transfer_jobs and any(not native._jobs[j].is_store
++                                        for j in status.transfer_jobs):
++            return {}, False
++        result = native.manager.prepare_store(keys, status.req_context)
++        if result is None:
++            return {}, False
++        wanted = set(result.keys_to_store)
++        selected_indices = [i for i, item in enumerate(items) if item[3] in wanted]
++        selected = [items[i] for i in selected_indices]
++        if (wanted != {item[3] for item in selected}
++                or list(result.keys_to_store) != [item[3] for item in selected]):
++            raise RuntimeError("EXP482 native store returned foreign or reordered keys")
++        if not selected:
++            return {}, True
++        groups = native.config.kv_group_configs
++        sizes, indices, source = [0]*len(groups), [0]*len(groups), []
++        for i, group in enumerate(groups):
++            for gid, block, boundary, key in selected:
++                if gid != group.group_idx:
++                    continue
++                if sizes[i] == 0:
++                    indices[i] = boundary // group.tokens_per_block - 1
++                sizes[i] += 1
++                source.append(block.block_id)
++                native._events_tracker.record_store(status.req, group,
++                    boundary // group.tokens_per_chunk - 1, key)
++        job_id = native._generate_job_id()
++        native._jobs[job_id] = TransferJobStatus(req_id=status.req.request_id,
++            pending_count=native.config.num_workers, keys=wanted, is_store=True,
++            # The transfer needs one source entry per item, but the pending
++            # fence is keyed by physical block ID. A shared block can appear
++            # in more than one group, so register each allocation only once.
++            fenced_block_ids=list(dict.fromkeys(source)))
++        status.transfer_jobs.add(job_id)
++        for block_id in source:
++            native._block_id_to_pending_jobs.setdefault(block_id, set()).add(job_id)
++        # Transfer pin ownership only after the job exists. Keep the pins
++        # until the native scheduler receives ALL rank completion events.
++        native._exp482_pins[job_id] = [item[1] for item in selected]
++        transferred.update(selected_indices)
++        job = TransferJob(req_id=status.req.request_id,
++            src_spec=GPULoadStoreSpec(source, group_sizes=sizes, block_indices=indices),
++            dst_spec=result.store_spec)
++        logger.info("EXP482_OFFLOAD %s", json.dumps({"event": "store_queued",
++            "request_id": status.req.request_id, "job": job_id,
++            "workers": native.config.num_workers, "block_ids": source,
++            "prompt_tokens": status.req.num_prompt_tokens,
++            "boundaries": [item[2] for item in selected],
++            "groups": [item[0] for item in selected]}, sort_keys=True))
++        trace_event("store_queued", request_id=status.req.request_id, job=job_id,
++                    keys=[item[3].hex() for item in selected], block_ids=source,
++                    groups=[item[0] for item in selected], boundaries=[item[2] for item in selected])
++        return {job_id: job}, True
++    finally:
++        # Count ownership per item. Two group references may alias one block.
++        # A subset store must release exactly the pins it did not take.
++        pool.free_blocks([item[1] for i, item in enumerate(items) if i not in transferred])
++
++
++def build_snapshot_jobs(native, types):
++    offers, native._exp482_offers = native._exp482_offers, []
++    result = {}
++    for offer in offers:
++        native._exp482_offer_ids.discard(offer.identity)
++        status = native._req_status.get(offer.request.request_id)
++        if (status is None or status.req is not offer.request
++                or gpu_key(status.req, offer.group, offer.boundary,
++                           native.config.tokens_per_hash) != offer.key
++                or offer.boundary > status.req.num_tokens - 1):
++            native._exp482_pool.free_blocks([offer.block])
++            continue
++        if status.transfer_jobs and any(not native._jobs[j].is_store
++                                        for j in status.transfer_jobs):
++            native._exp482_offers.append(offer)
++            native._exp482_offer_ids.add(offer.identity)
++            continue
++        # The detached snapshot is immutable. Its CPU publication supplied
++        # the completion proof. No optimistic scheduler count is consulted.
++        group = next(g for g in native.config.kv_group_configs if g.group_idx == offer.group)
++        cap = native._calc_num_offloadable_tokens(status, status.req.num_tokens - 1)
++        if getattr(native, "_exp515_accepted_token_offload", False):
++            cap = min(cap, accepted_prefix_tokens(native, status.req))
++        if offer.boundary > cap or offer.boundary % group.tokens_per_chunk:
++            native._exp482_pool.free_blocks([offer.block])
++            continue
++        jobs, _ = _issue(native, status,
++            [(offer.group, offer.block, offer.boundary, offer.key)], types)
++        result.update(jobs)
++    return result
++
++
++def build_attention_jobs(native, output, types):
++    result = {}
++    for req_id in dict.fromkeys([*output.num_scheduled_tokens, *(output.finished_req_ids or ())]):
++        status = native._req_status.get(req_id)
++        if status is None:
++            continue
++        req = status.req
++        cap = native._calc_num_offloadable_tokens(status, committed_tokens(req))
++        if getattr(native, "_exp515_accepted_token_offload", False):
++            cap = min(cap, accepted_prefix_tokens(native, req))
++        items, progress = [], []
++        for group, state in zip(native.config.kv_group_configs, status.group_states):
++            if group.requires_cow_source:
++                continue  # Never reconstruct recurrent states from a position.
++            limit = cap // group.tokens_per_chunk
++            if os.environ.get(EXP515_FLAG, "0") == "1":
++                # committed_tokens() has already removed the unprocessed
++                # bonus token. A further D-token margin protects every
++                # speculative row that the verifier may reject. Keep full
++                # page flooring: only pages ending before that mutable tail
++                # can reach the CPU tier.
++                mutable_tail = max(0, int(getattr(native,
++                    "_exp482_num_spec_tokens", 0))) + 1
++                limit = max(0, (cap - mutable_tail) // group.tokens_per_chunk)
++            else:
++                # Legacy EXP482 protection: keep one whole trailing page.
++                limit = max(0, limit - 1)
++            if getattr(native, "_exp515_accepted_token_offload", False):
++                limit = cap // group.tokens_per_chunk
++            limit = min(limit, len(state.block_ids), len(state.offload_keys))
++            progress.append((state, limit))
++            for index in range(state.next_stored_chunk_idx, limit):
++                boundary = (index + 1) * group.tokens_per_block
++                block = native._exp482_pool.blocks[state.block_ids[index]]
++                key = gpu_key(req, group.group_idx, boundary, native.config.tokens_per_hash)
++                if key != state.offload_keys[index] or not valid_source(
++                        native._exp482_pool, block, key, boundary, recurrent=False):
++                    continue
++                native._exp482_pool.touch([block])
++                items.append((group.group_idx, block, boundary, key))
++        if items:
++            jobs, advanced = _issue(native, status, items, types)
++            result.update(jobs)
++        else:
++            advanced = True
++        if advanced:
++            for state, limit in progress:
++                # A policy can omit a key (for example, store_threshold).
++                # An unpublished/reused source can also fail validation.
++                # Retain the first missing key so the next step can retry.
++                index = state.next_stored_chunk_idx
++                while index < limit:
++                    lookup_result = native.manager.lookup(state.offload_keys[index], status.req_context)
++                    if lookup_result.name not in {"HIT", "HIT_PENDING"}:
++                        break
++                    index += 1
++                state.next_stored_chunk_idx = max(state.next_stored_chunk_idx, index)
++    return result
++
++
++def complete_job(native, job_id):
++    status = native._jobs[job_id]
++    if status.pending_count != 0:
++        raise RuntimeError("EXP482 native transfer completed before all worker ACKs")
++    logger.info("EXP482_OFFLOAD %s", json.dumps({
++        "event": "store_complete" if status.is_store else "load_complete",
++        "job": job_id, "workers": native.config.num_workers,
++        "request_id": status.req_id}, sort_keys=True))
++    trace_event("store_complete" if status.is_store else "load_complete",
++                job=job_id, keys=[key.hex() for key in sorted(status.keys)],
++                request_id=status.req_id, workers=native.config.num_workers)
++    pins = native._exp482_pins.pop(job_id, [])
++    if pins:
++        native._exp482_pool.free_blocks(pins)
++
++
++def check_reset(native):
++    # Stock reset discards job ACKs. Do not release a source while a worker
++    # can still read it. The caller must drain transfers before reset.
++    if native._jobs or native._exp482_offers or native._exp482_pins:
++        raise ValueError("EXP482 native offload reset requires drained transfers")
++
++
++def _packed_layer_views(tensors_per_block):
++    """Return (layer_name, view) for every packed (stride(0) != page) layer."""
++    packed = []
++    for layer_name, views in tensors_per_block.items():
++        for view in views:
++            if view.stride(0) != view.shape[1]:
++                packed.append((layer_name, view))
++    return packed
++
++
++def _view_slab_key(view):
++    """Identity of the real slab a layer view lives in: (storage, block stride,
++    num_blocks). Views sharing this key live in the same packed slab and must be
++    partitioned against each other; views with different keys live in separate
++    allocations and are validated independently."""
++    return (view.untyped_storage()._cdata, view.stride(0), view.shape[0])
++
++
++def validate_packed_partition(packed):
++    """Fail closed unless every packed layer's slice is disjoint and in bounds
++    WITHIN ITS OWN real slab.
++
++    A mixed INT3 layout can have TWO or more genuinely packed slabs (two
++    attention layer groups) plus a separate non-packed GDN allocation. Each real
++    slab is identified by (underlying storage, per-block byte stride, num_blocks).
++    Disjointness and bounds are checked per slab, so two packed slabs are valid
++    (they never share bytes), while a partial overlap within one slab is refused.
++    Exact aliases (two layers covering the identical (offset, size) region in one
++    slab) are safe and preserved.
++
++    The block-relative offset is ``view.data_ptr() - storage.data_ptr()`` reduced
++    modulo the block stride; a normal recurrent view whose base sits in a LATER
++    band of a shared allocation has a large absolute offset but a valid
++    block-relative slice, so it is not falsely rejected. The slice must fit in
++    one block (rel_offset + size <= block_stride) and not overlap a neighbor in
++    the same slab.
++    """
++    if not packed:
++        return
++    slabs: dict[tuple, list[tuple[str, object]]] = {}
++    for layer_name, view in packed:
++        slabs.setdefault(_view_slab_key(view), []).append((layer_name, view))
++    for slab_key, members in slabs.items():
++        block_stride = slab_key[1]
++        slices = []
++        for layer_name, view in members:
++            abs_offset = view.data_ptr() - view.untyped_storage().data_ptr()
++            rel_offset = abs_offset % block_stride if block_stride else 0
++            size = view.shape[1]
++            if rel_offset + size > block_stride:
++                raise ValueError(
++                    "EXP515 packed layer slice escapes the slab block: "
++                    + layer_name)
++            slices.append((rel_offset, size, layer_name))
++        slices.sort(key=lambda item: (item[0], item[1]))
++        for (o1, s1, n1), (o2, s2, n2) in zip(slices, slices[1:]):
++            if o1 == o2 and s1 == s2:
++                continue  # exact alias: safe (deduplicated per group by the helper)
++            if o1 + s1 > o2:
++                raise ValueError(
++                    "EXP515 packed layer slices overlap (" + str(n1)
++                    + " and " + str(n2) + "); refuse mixed-owner copy")
++
++
++def check_worker_pages(tensors_per_block):
++    """Validate cross-layer page layouts for native offload.
++
++    A packed layout interleaves layers per block (stride(0) > page). With
++    EXP515_PACKED_NATIVE_OFFLOAD=1, validate that every packed layer's
++    (offset, page) slice within the shared slab is disjoint and in bounds, so
++    per-group transfer descriptors can copy only that group's bytes. With the
++    flag unset, refuse packed layouts (EXP482 behavior) to stay safe.
++    """
++    packed = _packed_layer_views(tensors_per_block)
++    if not packed:
++        return
++    if os.environ.get(EXP515_FLAG, "0") != "1":
++        raise ValueError("EXP482 refuses packed cross-layer native offload pages")
++    validate_packed_partition(packed)
++
++
++def exact_hit(native, status, tokens):
++    """Fail to a cache miss if stock mixed-group lookup is not exact.
++
++    A recurrent state cannot be interpolated or rewound within its page.
++    Both ends of a whole-page load must align in every selected group.
++    """
++    start = status.num_locally_computed_tokens
++    end = start + tokens
++    if any(start % group.tokens_per_chunk or end % group.tokens_per_chunk
++           for group in native.config.kv_group_configs):
++        return 0
++    return tokens
++
++
++def check_load_boundary(native, request, tokens):
++    status = native._req_status[request.request_id]
++    if exact_hit(native, status, tokens) != tokens:
++        raise ValueError("EXP482 native reload requires an exact all-group boundary")
++
++
++def record_load(native, job_id, start, boundary, block_ids, group_sizes, block_indices):
++    trace_event("load_queued", job=job_id, start=start, boundary=boundary,
++                keys=[key.hex() for key in sorted(native._jobs[job_id].keys)],
++                request_id=native._jobs[job_id].req_id, block_ids=list(block_ids),
++                group_sizes=list(group_sizes), workers=native.config.num_workers)
++    logger.info("EXP482_OFFLOAD %s", json.dumps({"event": "load_queued",
++        "job": job_id, "start": start, "boundary": boundary,
++        "groups": [g.group_idx for g in native.config.kv_group_configs],
++        "group_sizes": list(group_sizes), "block_indices": list(block_indices),
++        "block_ids": list(block_ids), "workers": native.config.num_workers}, sort_keys=True))
++
++
++def worker_registered(worker, caches, group_ids):
++    parallel = worker.spec.config.parallel
++    region = getattr(worker.worker, "_mmap_region", None)
++    if region is not None and region.rank != parallel.rank:
++        raise ValueError("EXP482 shared native host slot differs from worker rank")
++    logger.info("EXP482_OFFLOAD_WORKER %s", json.dumps({"event": "registered",
++        "rank": parallel.rank, "world_size": parallel.world_size,
++        "host_storage": "shared" if region is not None else "private",
++        "host_slot": region.rank if region is not None else None,
++        "cpu_chunks": getattr(worker.spec, "num_chunks", None),
++        "blocks_per_chunk": getattr(worker.spec, "blocks_per_chunk", None),
++        "worker_bytes_per_gpu_block": worker.spec.config.worker_kv_bytes_per_block,
++        "cpu_region_bytes": region.total_size_bytes if region is not None else None,
++        "groups": list(group_ids),
++        "exp515_packed_native": os.environ.get(EXP515_FLAG, "0") == "1",
++        "packed_offset_refs": sum(getattr(ref, "offset", 0) > 0
++            for refs in caches.group_data_refs for ref in refs),
++        "strided_gpu_views": sum(tensor.tensor.stride(0) != tensor.tensor.shape[1]
++            for tensor in caches.tensors),
++        "nonzero_storage_views": sum(tensor.tensor.storage_offset() != 0
++            for tensor in caches.tensors),
++        "refs": [[{"tensor": ref.tensor_idx, "bytes": ref.page_size_bytes,
++                    "offset": getattr(ref, "offset", 0)}
++                  for ref in refs] for refs in caches.group_data_refs],
++        "tensor_page_bytes": [tensor.page_size_bytes for tensor in caches.tensors],
++        "replicated_layout": worker.spec.replicated_layout,
++        "canonical_layout": worker.spec.config.canonical_layout}, sort_keys=True))
++
++
++def worker_transfer(worker, job_id, operation, event, block_ids=None):
++    parallel = worker.spec.config.parallel
++    row = {"event": event, "rank": parallel.rank,
++           "world_size": parallel.world_size, "job": job_id, "op": operation}
++    if block_ids is not None:
++        row["block_ids"] = [int(block_id) for block_id in block_ids]
++    logger.info("EXP482_OFFLOAD_WORKER %s", json.dumps(row, sort_keys=True))
++
++
++# Optional EXP502 evidence. This code changes no cache decisions or transfers.
++# It runs in the scheduler process and writes one append-only JSON line per event.
++def trace_event(event, **fields):
++    if os.environ.get("EXP502_OFFLOAD_TRACE", "0") != "1":
++        return
++    path = os.environ.get("EXP502_OFFLOAD_TRACE_PATH")
++    if not path:
++        raise ValueError("EXP502_OFFLOAD_TRACE needs EXP502_OFFLOAD_TRACE_PATH")
++    row = dict(event=event, monotonic_ns=time.monotonic_ns(), pid=os.getpid(), **fields)
++    data = (json.dumps(row, sort_keys=True) + "\n").encode()
++    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
++    try:
++        # One scheduler owns the file. Refuse a short write so evidence is complete.
++        if os.write(descriptor, data) != len(data):
++            raise OSError("EXP502 trace short write")
++    finally:
++        os.close(descriptor)
++
++
++def bind_trace_scheduler(scheduler):
++    pool = scheduler.kv_cache_manager.block_pool
++    if getattr(pool, "_exp502_trace_bound", False):
++        return
++    kv = scheduler.kv_cache_config
++    config = scheduler.vllm_config
++    geometry = []
++    for gid, group in enumerate(kv.kv_cache_groups):
++        spec = group.kv_cache_spec
++        maximum = spec.max_memory_usage_bytes(config)
++        page = spec.page_size_bytes
++        geometry.append(dict(group=gid, type=type(spec).__name__,
++            block_size=spec.block_size, page_bytes=page,
++            max_request_bytes=maximum, max_request_pages=(maximum + page - 1) // page,
++            host_resident=bool(getattr(group, "host_resident", False))))
++    per_request = sum(g["max_request_pages"] for g in geometry if not g["host_resident"])
++    trace_event("pool_geometry", physical_pages=kv.num_blocks,
++                max_model_len=config.model_config.max_model_len,
++                max_request_pages=per_request, groups=geometry,
++                logged_tokens_equivalent=int(kv.num_blocks / per_request * config.model_config.max_model_len))
++    insert = pool._insert_block_hash
++    evict = pool._maybe_evict_cached_block
++
++    def insert_traced(key, block, num_tokens):
++        result = insert(key, block, num_tokens)
++        if pool.cached_block_hash_to_block.contain(key, block.block_id):
++            trace_event("gpu_hash_registered", key=key.hex(), block_id=block.block_id,
++                        boundary=num_tokens)
++        return result
++
++    def evict_traced(block):
++        keys = list(pool.cached_block_hashes_by_block.get(block.block_id, ()))
++        if block.block_hash is not None:
++            keys.append(block.block_hash)
++        boundary = block.block_hash_num_tokens
++        result = evict(block)
++        if result:
++            for key in dict.fromkeys(keys):
++                trace_event("gpu_hash_evicted", key=key.hex(), block_id=block.block_id,
++                    boundary=boundary,
++                    hash_absent=pool.cached_block_hash_to_block.get_one_block(key) is None)
++        return result
++
++    pool._insert_block_hash = insert_traced
++    pool._maybe_evict_cached_block = evict_traced
++    pool._exp502_trace_bound = True
+--- a/vllm/v1/kv_offload/base.py
++++ b/vllm/v1/kv_offload/base.py
+@@ -5,8 +5,9 @@
+ from abc import ABC, abstractmethod
+ from collections.abc import Collection, Iterable, Sequence
+ from dataclasses import dataclass, field
+ from enum import Enum, auto
++import os
+ from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, NewType, TypeVar
+ 
+ import numpy as np
+ import torch
+@@ -514,16 +515,24 @@
+ @dataclass
+ class CanonicalKVCacheRef:
+     """Per-layer (or group of layers) reference to a specific (by index)
+     CanonicalKVCacheTensor and records the un-padded page size used by that layer.
++
++    For packed cross-layer layouts, ``offset`` is the byte offset of this layer's
++    page within the shared slab's per-block stride. The direct transfer path adds
++    it to each block's base pointer so only this layer's bytes are copied, never a
++    neighboring group's draft tail. Zero for non-packed layouts.
+     """
+ 
+     # Index into the list of CanonicalKVCacheTensor objects
+     tensor_idx: int
+     # The un-padded page size per block in bytes
+     page_size_bytes: int
+     # How this worker's page maps into a canonical page; None = uncertified
+     mapping: CanonicalPageMapping | None = None
++    # Byte offset of this layer's page within the referenced tensor's per-block
++    # stride (packed cross-layer slabs only). Zero for non-packed layouts.
++    offset: int = 0
+ 
+ 
+ @dataclass
+ class CanonicalKVCaches:
+@@ -604,9 +613,12 @@
+         # blocks (KV generated after the prompt) are skipped. Useful when prior
+         # turns' generated tokens are dropped before the next turn (e.g.
+         # reasoning models that strip thinking).
+         self.offload_prompt_only: bool = bool(
+-            self.extra_config.get("offload_prompt_only", True)
++            self.extra_config.get(
++                "offload_prompt_only",
++                os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") != "1",
++            )
+         )
+ 
+         self.tokens_per_block = tuple(group.tokens_per_block for group in config.groups)
+         self.tokens_per_hash = config.cache.tokens_per_hash
+--- a/vllm/v1/kv_offload/cpu/gpu_worker.py
++++ b/vllm/v1/kv_offload/cpu/gpu_worker.py
+@@ -1,7 +1,8 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import functools
++import os
+ import time
+ from collections import deque
+ from collections.abc import Sequence
+ from dataclasses import dataclass
+@@ -298,8 +299,9 @@
+         layer_refs_per_group: list[list[CanonicalKVCacheRef]],
+         gpu_to_cpu: bool,
+         canonical_layout: bool = False,
+         host_memory_is_pinned: bool = True,
++        compact_cpu_layout: bool = False,
+     ):
+         """Initialize a SingleDirectionOffloadingHandler.
+ 
+         Args:
+@@ -314,8 +316,15 @@
+             canonical_layout: if True, CPU pages use the canonical layout
+                 described by the refs' mappings.
+             host_memory_is_pinned: whether the CPU tensors are pinned, so GPU
+                 kernels may dereference them directly.
++            compact_cpu_layout: if True, each CPU tensor is sized to the MAXIMUM
++                ref extent (unpadded page) into that tensor times blocks_per_chunk,
++                not the GPU padded page. Required for the EXP515 generic per-layer
++                path with a shared mmap region: summing PADDED per-layer pages
++                oversubscribes the worker area, so CPU tensors use the unpadded
++                ref extent. compute_sub_block_ptrs copies only ref.page_size_bytes
++                per block on each side, so the compact CPU width is byte-exact.
+ 
+         """
+         assert len(gpu_tensors) == len(cpu_tensors)
+         assert len(gpu_tensors) > 0
+@@ -325,31 +334,79 @@
+             if canonical_layout
+             else None
+         )
+ 
+-        # assert input tensors are as expected
+-        for t_idx, (gpu_tensor, cpu_tensor) in enumerate(zip(gpu_tensors, cpu_tensors)):
+-            assert gpu_tensor.dtype == torch.int8
+-            assert gpu_tensor.ndim == 2
+-            assert gpu_tensor.is_cuda or gpu_tensor.is_xpu
+-            assert cpu_tensor.dtype == torch.int8
+-            assert cpu_tensor.ndim == 2
+-            assert cpu_tensor.device.type == "cpu"
+-            _, gpu_page_size = gpu_tensor.shape
+-            _, cpu_page_size = cpu_tensor.shape
+-            if canonical_bytes_per_block is not None:
+-                assert (
+-                    cpu_page_size == canonical_bytes_per_block[t_idx] * blocks_per_chunk
+-                )
+-            else:
+-                assert cpu_page_size == gpu_page_size * blocks_per_chunk
++        if compact_cpu_layout:
++            # EXP515 compact CPU validation (fail closed before any transfer).
++            # Derive the MAXIMUM ref extent per tensor (aliases may differ; use
++            # max, not the first size). Each ref may carry an intra-slab offset
++            # (layers coalesced into one slab tensor); _fill_direct_ops adds
++            # the offset to each block base pointer, so compact mode supports
++            # nonzero offset. Ensure 0 < ref.page_size <= GPU width and cpu
++            # width >= max(offset + extent) * blocks_per_chunk so the highest
++            # byte a ref writes fits within the CPU tensor.
++            max_ref_extent: dict[int, int] = {}
++            max_offset_extent: dict[int, int] = {}
++            for layer_refs in layer_refs_per_group:
++                for ref in layer_refs:
++                    ext = ref.page_size_bytes
++                    # max extent across all refs into this tensor (aliases may
++                    # differ; use max, not setdefault first size).
++                    if ref.tensor_idx not in max_ref_extent or ext > max_ref_extent[ref.tensor_idx]:
++                        max_ref_extent[ref.tensor_idx] = ext
++                    off = getattr(ref, "offset", 0)
++                    top = off + ext
++                    if ref.tensor_idx not in max_offset_extent or top > max_offset_extent[ref.tensor_idx]:
++                        max_offset_extent[ref.tensor_idx] = top
++            for t_idx, (gpu_tensor, cpu_tensor) in enumerate(zip(gpu_tensors, cpu_tensors)):
++                assert gpu_tensor.dtype == torch.int8
++                assert gpu_tensor.ndim == 2
++                assert cpu_tensor.dtype == torch.int8
++                assert cpu_tensor.ndim == 2
++                assert cpu_tensor.device.type == "cpu"
++                _, gpu_page_size = gpu_tensor.shape
++                _, cpu_page_size = cpu_tensor.shape
++                extent = max_ref_extent.get(t_idx, 0)
++                if not (0 < extent <= gpu_page_size):
++                    raise ValueError(
++                        "EXP515 ref extent " + str(extent)
++                        + " out of (0, gpu_page_size=" + str(gpu_page_size)
++                        + "] for tensor " + str(t_idx))
++                required = max_offset_extent.get(t_idx, extent) * blocks_per_chunk
++                if cpu_page_size < required:
++                    raise ValueError(
++                        "EXP515 compact CPU tensor " + str(t_idx)
++                        + " too small: required " + str(required)
++                        + " bytes per chunk, available " + str(cpu_page_size))
++        else:
++            # assert input tensors are as expected
++            for t_idx, (gpu_tensor, cpu_tensor) in enumerate(zip(gpu_tensors, cpu_tensors)):
++                assert gpu_tensor.dtype == torch.int8
++                assert gpu_tensor.ndim == 2
++                assert gpu_tensor.is_cuda or gpu_tensor.is_xpu
++                assert cpu_tensor.dtype == torch.int8
++                assert cpu_tensor.ndim == 2
++                assert cpu_tensor.device.type == "cpu"
++                _, gpu_page_size = gpu_tensor.shape
++                _, cpu_page_size = cpu_tensor.shape
++                if canonical_bytes_per_block is not None:
++                    assert (
++                        cpu_page_size == canonical_bytes_per_block[t_idx] * blocks_per_chunk
++                    )
++                else:
++                    assert cpu_page_size == gpu_page_size * blocks_per_chunk
+ 
+         self.src_tensors: list[torch.Tensor] = (
+             gpu_tensors if gpu_to_cpu else cpu_tensors
+         )
+         self.dst_tensors: list[torch.Tensor] = (
+             cpu_tensors if gpu_to_cpu else gpu_tensors
+         )
++        # EXP515: expose the original gpu/cpu tensor lists by name so worker
++        # registration diagnostics and tests can inspect them regardless of
++        # transfer direction.
++        self.gpu_tensors = gpu_tensors
++        self.cpu_tensors = cpu_tensors
+         self.gpu_to_cpu: bool = gpu_to_cpu
+         self.layer_refs_per_group = layer_refs_per_group
+         self._swap_blocks_batch = _select_swap_blocks_fn(
+             layer_refs_per_group, gpu_to_cpu, host_memory_is_pinned
+@@ -441,8 +498,20 @@
+                 all_dst[op_idx:end_idx],
+                 self.dst_tensors[t_idx],
+                 skip_count=dst_skip_count,
+             )
++
++            # Packed cross-layer slabs: each ref owns a disjoint intra-block
++            # slice at byte offset ``data_ref.offset`` within the slab's
++            # per-block stride. Add it to the block base pointers on both sides
++            # so only this layer's bytes are copied. The GPU and CPU slabs share
++            # the same packed layout, so the offset is identical on both sides.
++            # This prevents a store for one group from copying a neighbor group's
++            # draft tail or overwriting another owner's bytes.
++            ref_offset = getattr(data_ref, "offset", 0)
++            if ref_offset:
++                all_src[op_idx:end_idx] += ref_offset
++                all_dst[op_idx:end_idx] += ref_offset
+ 
+             all_sizes[op_idx:end_idx] = data_ref.page_size_bytes
+             num_bytes += group_size * data_ref.page_size_bytes
+             op_idx = end_idx
+@@ -828,8 +897,46 @@
+         )
+ 
+         gpu_tensors: list[torch.Tensor] = []
+         cpu_tensors: list[torch.Tensor] = []
++        # EXP515: keep the ACTUAL per-layer GPU views (real strides/storage_offsets,
++        # never reconstructed). The CPU allocation uses the MAXIMUM ref extent
++        # (unpadded page) per tensor so the compact CPU layout is byte-exact with
++        # the GPU unpadded content. The scheduler config factory sizes the shared
++        # mmap worker area conservatively (sum of padded per-group bytes) when
++        # EXP515=1, so the per-layer compact allocation fits. Without a shared mmap
++        # region the CPU tensor is private and sized by the padded page (stock).
++        # The handler's compact_cpu_layout validation enforces 0 < ref.page_size
++        # <= GPU width and cpu width >= extent * bpc.
++        exp515_compact_cpu = (
++            os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1"
++            and mmap_region is not None
++            and not canonical_layout
++        )
++        # Map tensor_idx -> the MAXIMUM ref extent (unpadded page) into that
++        # tensor. Aliases may differ; use max, not setdefault first size.
++        max_extent_per_tensor: dict[int, int] = {}
++        if exp515_compact_cpu:
++            for refs in kv_caches.group_data_refs:
++                for ref in refs:
++                    ext = ref.page_size_bytes
++                    if ref.tensor_idx not in max_extent_per_tensor or ext > max_extent_per_tensor[ref.tensor_idx]:
++                        max_extent_per_tensor[ref.tensor_idx] = ext
++            # Pre-check: the CPU buffer (worker area) must fit the sum of all
++            # per-tensor compact extents * blocks_per_chunk BEFORE any
++            # allocation, so an oversubscribe is reported as required/available
++            # rather than as a mid-loop assert.
++            if mmap_region is not None:
++                required = sum(
++                    max_extent_per_tensor.get(t_idx, 0) * blocks_per_chunk
++                    for t_idx in range(len(kv_caches.tensors)))
++                available = getattr(mmap_region, "_worker_area_end", None)
++                if available is not None:
++                    available -= mmap_region._worker_offset
++                if available is not None and required > available:
++                    raise ValueError(
++                        "EXP515 compact CPU buffer oversubscribed: required "
++                        + str(required) + " bytes, available " + str(available))
+         for t_idx, kv_cache_tensor in enumerate(kv_caches.tensors):
+             gpu_page_size_bytes = kv_cache_tensor.page_size_bytes
+             gpu_tensor = kv_cache_tensor.tensor.view(torch.int8).view(
+                 (-1, gpu_page_size_bytes)
+@@ -841,9 +948,16 @@
+                 cpu_tensor = mmap_region.create_next_canonical_view(
+                     canonical_bytes_per_block[t_idx] * blocks_per_chunk
+                 )
+             elif mmap_region is not None:
+-                cpu_tensor = mmap_region.create_next_worker_view(cpu_page_size_bytes)
++                if exp515_compact_cpu and t_idx in max_extent_per_tensor:
++                    # EXP515: allocate the MAX ref extent (unpadded) per layer
++                    # from the shared worker area; the scheduler sizes the region
++                    # conservatively so this fits.
++                    cpu_view_bytes = max_extent_per_tensor[t_idx] * blocks_per_chunk
++                    cpu_tensor = mmap_region.create_next_worker_view(cpu_view_bytes)
++                else:
++                    cpu_tensor = mmap_region.create_next_worker_view(cpu_page_size_bytes)
+             else:
+                 t0 = time.monotonic()
+                 cpu_tensor = torch.zeros(
+                     (num_cpu_chunks, cpu_page_size_bytes),
+@@ -869,8 +983,9 @@
+             layer_refs_per_group=kv_caches.group_data_refs,
+             gpu_to_cpu=True,
+             canonical_layout=canonical_layout,
+             host_memory_is_pinned=host_memory_is_pinned,
++            compact_cpu_layout=exp515_compact_cpu,
+         )
+ 
+         self._load_handler = SingleDirectionOffloadingHandler(
+             gpu_tensors=gpu_tensors,
+@@ -879,8 +994,9 @@
+             layer_refs_per_group=kv_caches.group_data_refs,
+             gpu_to_cpu=False,
+             canonical_layout=canonical_layout,
+             host_memory_is_pinned=host_memory_is_pinned,
++            compact_cpu_layout=exp515_compact_cpu,
+         )
+ 
+     def submit_store(
+         self, job_id: int, src_spec: GPULoadStoreSpec, dst_spec: LoadStoreSpec
+--- a/vllm/v1/worker/gpu/async_utils.py
++++ b/vllm/v1/worker/gpu/async_utils.py
+@@ -8,8 +8,11 @@
+ import numpy as np
+ import torch
+ 
+ import vllm.envs as envs
++from vllm.v1.core.spec_reply_checkpoint import spec_reply_checkpoint_enabled
++
++_EXP478_ENABLED = spec_reply_checkpoint_enabled()
+ from vllm.model_executor.layers.fused_moe.all2all_utils import get_ep_all2all_manager
+ from vllm.v1.outputs import (
+     AsyncModelRunnerOutput,
+     LogprobsTensors,
+@@ -163,12 +166,20 @@
+                 )
+             if check_ep_fault:
+                 has_fault = get_ep_all2all_manager().query_fault()
+                 self._has_fault = has_fault.to("cpu", non_blocking=True)
++            if _EXP478_ENABLED and hasattr(
++                model_runner_output, "exp478_spec_reply_checkpoint_status"
++            ):
++                self._exp478_status_np = async_copy_to_np(
++                    model_runner_output.exp478_spec_reply_checkpoint_status)
+             self.copy_event.record(copy_stream)
+ 
+     def get_output(self) -> ModelRunnerOutput:
+         self.copy_event.synchronize()
++        if _EXP478_ENABLED:
++            from vllm.v1.core.spec_reply_checkpoint import finish_v2_output
++            finish_v2_output(self)
+ 
+         # NOTE(woosuk): The following code is to ensure compatibility with
+         # the existing model runner.
+         # Going forward, we should keep the data structures as NumPy arrays
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -62,8 +62,9 @@
+ from vllm.tasks import SupportedTask
+ from vllm.utils.gc_utils import freeze_gc_for_cudagraph_capture
+ from vllm.utils.mem_utils import DeviceMemoryProfiler, format_gib
+ from vllm.utils.torch_utils import STR_DTYPE_TO_TORCH_DTYPE, async_tensor_h2d
++from vllm.v1.core.spec_reply_checkpoint import spec_reply_checkpoint_enabled
+ from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
+ from vllm.v1.kv_cache_interface import (
+     KVCacheConfig,
+     MambaSpec,
+@@ -179,8 +180,9 @@
+ )
+ from vllm.v1.worker.workspace import lock_workspace, use_workspace_lane
+ 
+ logger = init_logger(__name__)
++_EXP478_ENABLED = spec_reply_checkpoint_enabled()
+ 
+ 
+ class GPUModelRunner(LoRAModelRunnerMixin):
+     def __init__(self, vllm_config: VllmConfig, device: torch.device):
+@@ -1731,8 +1733,12 @@
+                 block_tables,
+                 self.kv_cache_config,
+                 self.req_states.num_computed_tokens.gpu,
+             )
++            if _EXP478_ENABLED:
++                from vllm.v1.worker.spec_reply_checkpoint import stage_v2_checked
++                stage_v2_checked(self.model_state, scheduler_output, input_batch,
++                                 block_tables, self.req_states.num_computed_tokens.gpu)
+ 
+             if self.lora_config:
+                 # Activate LoRA adapters.
+                 lora_inputs = self.lora_state.make_lora_inputs(
+@@ -2084,8 +2090,12 @@
+         pending_aux_output = None
+         if self.aux_output_connector is not None:
+             pending_aux_output = self.aux_output_connector.prepare_output(input_batch)
+ 
++        if _EXP478_ENABLED:
++            from vllm.v1.worker.spec_reply_checkpoint import snapshot_v2
++            snapshot_v2(self.model_state, input_batch, num_sampled, model_runner_output)
++
+         # Start async output copy here so that it can overlap with speculator proposal.
+         async_output = AsyncOutput(
+             model_runner_output=model_runner_output,
+             sampler_output=sampler_output,
+--- a/vllm/v1/worker/mamba_utils.py
++++ b/vllm/v1/worker/mamba_utils.py
+@@ -18,8 +18,9 @@
+ from vllm.triton_utils import tl, triton
+ from vllm.utils.gpu_sync_debug import gpu_sync_allowed
+ from vllm.utils.math_utils import cdiv
+ from vllm.v1.core.sched.output import SchedulerOutput
++from vllm.v1.core.spec_reply_checkpoint import spec_reply_checkpoint_enabled
+ from vllm.v1.kv_cache_interface import (
+     KVCacheConfig,
+     KVCacheGroupSpec,
+     MambaSpec,
+@@ -32,8 +33,9 @@
+ 
+ # 16 saturates HBM on H100/GB200 across the reqs=8..128 range in
+ # microbenchmarks
+ _TEMPORAL_TILES = 16
++_EXP478_ENABLED = spec_reply_checkpoint_enabled()
+ # How a copy treats temporal (recurrent) states. The stock layout keeps one
+ # block per draft token and reads the accepted one at ``src_col + token_bias``.
+ # ARC3 GDN RecoverSSM keeps the recovered state in the running block itself,
+ # and its commit already writes the boundary checkpoint, so the align
+@@ -1691,8 +1693,12 @@
+                 for gid in ctx.mamba_group_ids
+             ],
+         )
+ 
++    if _EXP478_ENABLED:
++        from vllm.v1.worker.spec_reply_checkpoint import snapshot
++        snapshot(ctx, num_reqs, num_accepted_tokens_gpu)
++
+     ctx.run_fused_postprocess(
+         num_reqs=num_reqs,
+         num_accepted_tokens_gpu=num_accepted_tokens_gpu,
+         mamba_state_idx_gpu=ctx.mamba_state_idx_buf.gpu,
+@@ -1756,4 +1762,8 @@
+     ctx.mamba_state_idx_buf.copy_to_gpu(num_reqs)
+     ctx.num_scheduled_tokens_buf.copy_to_gpu(num_reqs)
+     ctx.num_computed_tokens_buf.copy_to_gpu(num_reqs)
+     ctx.num_draft_tokens_buf.copy_to_gpu(num_reqs)
++
++    if _EXP478_ENABLED:
++        from vllm.v1.worker.spec_reply_checkpoint import stage_checked
++        stage_checked(ctx, scheduler_output, req_ids[:num_reqs], requests, mamba_state_idx)
+--- /dev/null
++++ b/vllm/v1/worker/spec_reply_checkpoint.py
+@@ -0,0 +1,510 @@
++# SPDX-License-Identifier: Apache-2.0
++"""EXP478: read-only snapshots of accepted GDN and SHORT_CONV prefixes.
++
++Stage outside CUDA graphs. Copy after sampling and BEFORE the stock Mamba
++postprocess can shift convolution state or overwrite a temporal source slot.
++"""
++import os
++import torch
++
++from vllm.model_executor.layers.mamba.mamba_utils import is_conv_state_dim_first
++from vllm.triton_utils import tl, triton
++from vllm.v1.utils import CpuGpuBuffer
++from vllm.v1.worker.mamba_utils import _copy_mamba_state_block, _TEMPORAL_TILES
++
++
++def confirm_rank_status(status, *, group=None, dist=None) -> None:
++    """Fail every TP rank if checkpoint acknowledgements differ."""
++    if group is None:
++        from vllm.distributed import get_tp_group
++        group = get_tp_group()
++    if group.world_size <= 1:
++        return
++    dist = torch.distributed if dist is None else dist
++    minimum = status.clone()
++    maximum = status.clone()
++    dist.all_reduce(minimum, op=dist.ReduceOp.MIN, group=group.device_group)
++    dist.all_reduce(maximum, op=dist.ReduceOp.MAX, group=group.device_group)
++    if not torch.equal(minimum, maximum):
++        raise RuntimeError("EXP478 checkpoint status differs across TP ranks")
++
++
++def share_accepted_counts(accepted, *, group=None, dist=None) -> None:
++    """Agree on M, then broadcast the same tensor that stock postprocess uses."""
++    if group is None:
++        from vllm.distributed import get_tp_group
++        group = get_tp_group()
++    if group.world_size <= 1:
++        return
++    dist = torch.distributed if dist is None else dist
++    # Do not hide sampler disagreement by overwriting it with rank 0's count.
++    confirm_rank_status(accepted, group=group, dist=dist)
++    # ranks[0] is the global rank of TP rank 0. PP/DP/PCP/DCP are gated to 1.
++    # Broadcast in place so the snapshot, AsyncOutput, and stock postprocess
++    # consume this one tensor. The post-copy status fence also covers this op.
++    dist.broadcast(accepted, src=group.ranks[0], group=group.device_group)
++
++
++@triton.jit
++def _copy_conv_prefix(
++    state_idx, row, bias, tables_ptr, table_stride,
++    bases, strides, elem_sizes, inner_sizes, widths, group_indices,
++    dim_rows, dim_strides,
++    NUM_SPEC: tl.constexpr, DS: tl.constexpr, BLOCK: tl.constexpr,
++):
++    """Copy only causal convolution history. Zero all speculative tail slots."""
++    group = tl.load(group_indices + state_idx).to(tl.int64)
++    table = tl.load(tables_ptr + group).to(tl.pointer_type(tl.int32))
++    src_id = tl.load(table + row * table_stride).to(tl.int64)
++    dst_id = tl.load(table + row * table_stride + NUM_SPEC + 1).to(tl.int64)
++    if (src_id <= 0) | (dst_id <= 0) | (src_id == dst_id):
++        return
++    base = tl.load(bases + state_idx)
++    stride = tl.load(strides + state_idx)
++    elem = tl.load(elem_sizes + state_idx).to(tl.int64)
++    width = tl.load(widths + state_idx).to(tl.int64)
++    history = width - NUM_SPEC
++    if history <= 0:
++        return
++    if DS:
++        rows = tl.load(dim_rows + state_idx).to(tl.int64)
++        row_stride = tl.load(dim_strides + state_idx)
++        size = rows * width * elem
++    else:
++        token_bytes = tl.load(inner_sizes + state_idx) * elem
++        size = width * token_bytes
++    offsets = tl.arange(0, BLOCK)
++    for offset in range(0, tl.cdiv(size, BLOCK)):
++        x = offset * BLOCK + offsets
++        if DS:
++            token = (x // elem) % width
++            coord = (x // (width * elem)) * row_stride + token * elem + x % elem
++            src_coord = coord + bias.to(tl.int64) * elem
++        else:
++            token = x // token_bytes
++            coord = x
++            src_coord = coord + bias.to(tl.int64) * token_bytes
++        data = tl.load((base + src_id * stride + src_coord).to(tl.pointer_type(tl.uint8)),
++                       mask=(x < size) & (token < history), other=0)
++        tl.store((base + dst_id * stride + coord).to(tl.pointer_type(tl.uint8)),
++                 data, mask=x < size)
++
++
++@triton.jit
++def snapshot_kernel(
++    accepted, starts, boundaries, tables_ptr, table_stride,
++    bases, strides, elem_sizes, inner_sizes, widths, group_indices,
++    dim_rows, dim_strides,
++    NUM_SPEC: tl.constexpr, DS: tl.constexpr, TILES: tl.constexpr,
++    status=None, WITH_STATUS: tl.constexpr = False,
++):
++    row = tl.program_id(0)
++    state_idx = tl.program_id(1)
++    tile = tl.program_id(2)
++    boundary = tl.load(boundaries + row)
++    if boundary <= 0:
++        return
++    start = tl.load(starts + row)
++    sampled = tl.load(accepted + row)
++    bias = boundary - start - 1
++    # This is checkpoint_copy_bias for a full 1 + NUM_SPEC verification
++    # window. The last sampled token is the bonus token, not a processed input.
++    if (sampled < 1) | (sampled > NUM_SPEC + 1) | (bias < 0) | (bias >= sampled):
++        return
++    width = tl.load(widths + state_idx)
++    if width > 0:
++        if tile == 0:
++            _copy_conv_prefix(
++                state_idx, row, bias, tables_ptr, table_stride,
++                bases, strides, elem_sizes, inner_sizes, widths, group_indices,
++                dim_rows, dim_strides, NUM_SPEC=NUM_SPEC, DS=DS, BLOCK=1024)
++    else:
++        _copy_mamba_state_block(
++            state_idx, row, 0, NUM_SPEC + 1, bias, tables_ptr, table_stride,
++            bases, strides, elem_sizes, inner_sizes, widths, group_indices,
++            dim_rows, dim_strides, tile, COPY_BLOCK_SIZE=1024,
++            CONV_STATE_DIM_FIRST=DS, TEMPORAL_TILES=TILES)
++    if WITH_STATUS and state_idx == 0 and tile == 0:
++        tl.store(status + row, start.to(tl.int64) * 4294967296 + boundary)
++
++
++def stage(ctx, output, req_ids, requests, state_indices) -> None:
++    """Stage physical source/destination tables. Never extend the live table."""
++    plans = getattr(output, "exp478_spec_reply_checkpoints", {})
++    ctx._exp478_active = bool(plans)
++    if not plans:
++        return
++    if ctx.recovered_temporal_states:
++        raise ValueError("EXP478 does not support RecoverSSM")
++    if not set(plans).issubset(req_ids):
++        raise ValueError("EXP478 planned request is missing from the worker batch")
++    slots = ctx.aligned_state_indices.shape[-1]  # 1 + num_speculative_blocks
++    max_reqs = ctx.num_scheduled_tokens_buf.cpu.numel()
++    if not hasattr(ctx, "_exp478_buffers"):
++        device = ctx.num_scheduled_tokens_buf.gpu.device
++        starts = CpuGpuBuffer(max_reqs, dtype=torch.int32, device=device)
++        boundaries = CpuGpuBuffer(max_reqs, dtype=torch.int32, device=device)
++        tables = [CpuGpuBuffer(max_reqs, slots + 1, dtype=torch.int32, device=device)
++                  for _ in ctx.mamba_group_ids]
++        pointers = torch.tensor([t.gpu.data_ptr() for t in tables],
++                                dtype=torch.int64, device=device)
++        ctx._exp478_buffers = starts, boundaries, tables, pointers
++    starts, boundaries, tables, _ = ctx._exp478_buffers
++    boundaries.np[:len(req_ids)] = 0
++    for row, req_id in enumerate(req_ids):
++        ticket = plans.get(req_id)
++        if ticket is None:
++            continue
++        _, boundary, start, scheduled, drafts, destinations = ticket
++        if (drafts != slots - 1 or scheduled != slots
++                or set(destinations) != set(ctx.mamba_group_ids)
++                or requests[req_id].num_computed_tokens != start
++                or output.num_scheduled_tokens[req_id] != scheduled
++                or len(output.scheduled_spec_decode_tokens.get(req_id, ())) != drafts):
++            raise ValueError("EXP478 worker and scheduler positions differ")
++        starts.np[row] = start
++        boundaries.np[row] = boundary
++        source_col = state_indices[req_id]
++        for table, group in zip(tables, ctx.mamba_group_ids):
++            ids = requests[req_id].block_ids[group]
++            source_ids = ids[source_col:source_col + slots]
++            dest_id = destinations[group]
++            if (len(source_ids) != slots or min(source_ids) <= 0
++                    or dest_id <= 0 or dest_id in ids):
++                raise ValueError("EXP478 snapshot aliases live state or lacks slots")
++            table.np[row, :slots] = source_ids
++            table.np[row, slots] = dest_id
++    starts.copy_to_gpu(len(req_ids))
++    boundaries.copy_to_gpu(len(req_ids))
++    for table in tables:
++        table.copy_to_gpu(len(req_ids))
++
++
++def stage_checked(ctx, output, req_ids, requests, state_indices) -> None:
++    """Make a rank-local MRV1 staging error visible to every TP worker."""
++    plans = getattr(output, "exp478_spec_reply_checkpoints", {})
++    if not plans:
++        # Reset MRV1 step state without adding a collective on idle steps.
++        stage(ctx, output, req_ids, requests, state_indices)
++        return
++    error = None
++    try:
++        # stage() also clears the active bit when this step has no ticket.
++        # Stale plans must not be copied again by a later snapshot call.
++        stage(ctx, output, req_ids, requests, state_indices)
++    except Exception as exc:
++        error = exc
++    status = torch.tensor([int(error is not None)], dtype=torch.int32,
++                          device=ctx.num_scheduled_tokens_buf.gpu.device)
++    confirm_rank_status(status)
++    if error is not None:
++        raise error
++
++
++def snapshot(ctx, num_reqs, accepted) -> None:
++    if not getattr(ctx, "_exp478_active", False):
++        return
++    # This is the same accepted-count tensor passed to stock Mamba
++    # postprocessing. Confirm it before any rank selects a state slot.
++    share_accepted_counts(accepted)
++    starts, boundaries, tables, pointers = ctx._exp478_buffers
++    slots = ctx.aligned_state_indices.shape[-1]
++    status = torch.zeros(num_reqs, dtype=torch.int64, device=accepted.device)
++    copy_error = None
++    try:
++        snapshot_kernel[(num_reqs, ctx.num_states, _TEMPORAL_TILES)](
++            accepted, starts.gpu, boundaries.gpu, pointers, tables[0].gpu.stride(0),
++            ctx.state_base_addrs, ctx.state_block_strides, ctx.state_elem_sizes,
++            ctx.state_inner_sizes, ctx.state_conv_widths, ctx.state_group_indices,
++            ctx.state_dim_row_count, ctx.state_dim_row_stride,
++            NUM_SPEC=slots - 1, DS=is_conv_state_dim_first(), TILES=_TEMPORAL_TILES,
++            status=status, WITH_STATUS=True)
++    except Exception as exc:
++        copy_error = exc
++    copy_error_status = torch.tensor(
++        [int(copy_error is not None)], dtype=torch.int32, device=accepted.device)
++    confirm_rank_status(copy_error_status)
++    if copy_error is not None:
++        raise copy_error
++    confirm_rank_status(status)
++
++
++@triton.jit
++def prepare_v2_kernel(
++    idx_mapping, computed, running_cols, query_starts,
++    planned_starts, planned_boundaries, destinations,
++    live_tables, compact_tables, boundaries, status,
++    live_stride, compact_stride,
++    MAX_REQS: tl.constexpr, NUM_REQS: tl.constexpr,
++    NUM_GROUPS: tl.constexpr, SLOTS: tl.constexpr, MAMBA_BLOCK: tl.constexpr,
++):
++    """Gather the V2 source window in batch order. Check GPU positions too."""
++    row = tl.program_id(0)
++    boundary = tl.load(planned_boundaries + row)
++    tl.store(boundaries + row, 0)
++    tl.store(status + row, 0)
++    if boundary <= 0:
++        return
++    # A negative status is a hard failure. It stays negative unless every
++    # required group and position check succeeds.
++    tl.store(status + row, -1)
++    slot = tl.load(idx_mapping + row)
++    if (slot < 0) | (slot >= MAX_REQS):
++        return
++    start = tl.load(planned_starts + row)
++    actual_start = tl.load(computed + slot)
++    col = tl.load(running_cols + slot)
++    query_len = tl.load(query_starts + row + 1) - tl.load(query_starts + row)
++    if ((actual_start < 0) | (actual_start > start) | (query_len != SLOTS)
++            | (col != (actual_start + SLOTS - 1) // MAMBA_BLOCK)
++            | (col < 0) | (col + SLOTS > live_stride)
++            | (boundary > start + SLOTS)):
++        return
++    # The CPU position includes unresolved draft inputs. Use the actual GPU
++    # start for both state selection and the later FIFO output check.
++    tl.store(planned_starts + row, actual_start)
++    tl.store(status + row, actual_start.to(tl.int64) * 4294967296)
++    if (boundary <= actual_start) | (boundary > actual_start + SLOTS):
++        return
++    valid = col >= 0
++    for group in range(NUM_GROUPS):
++        source_table = tl.load(live_tables + group).to(tl.pointer_type(tl.int32))
++        target_table = tl.load(compact_tables + group).to(tl.pointer_type(tl.int32))
++        dest = tl.load(destinations + group * NUM_REQS + row)
++        valid = valid & (dest > 0)
++        for j in range(SLOTS):
++            source = tl.load(source_table + row * live_stride + col + j)
++            valid = valid & (source > 0) & (source != dest)
++            tl.store(target_table + row * compact_stride + j, source)
++        tl.store(target_table + row * compact_stride + SLOTS, dest)
++    if valid:
++        tl.store(boundaries + row, boundary)
++    else:
++        tl.store(status + row, -1)
++
++
++def stage_v2(model_state, output, batch, block_tables, computed) -> None:
++    """Stage a separate copy table after V2 align migration, before forward.
++
++    V2 has no CPU mamba_state_idx map. Its GPU request slots differ from batch
++    rows. Use the GPU running column and the gathered batch-order live tables.
++    Keep these buffers per step. Async V2 can start another step before the
++    previous pinned-memory transfer completes.
++    """
++    plans = getattr(output, "exp478_spec_reply_checkpoints", {})
++    if not plans:
++        batch._exp478_plan_active = False
++        return
++    batch._exp478_plan_active = True
++    ctx = model_state._mamba_ctx
++    if ctx is None or not ctx.is_initialized or ctx.recovered_temporal_states:
++        raise ValueError("EXP478 V2 needs an initialized align copy context")
++    if not set(plans).issubset(batch.req_ids):
++        raise ValueError("EXP478 planned request is missing from the V2 batch")
++    slots = ctx.aligned_state_indices.shape[-1]
++    n = batch.num_reqs
++    groups = ctx.mamba_group_ids
++    device = computed.device
++    starts = CpuGpuBuffer(n, dtype=torch.int32, device=device)
++    planned = CpuGpuBuffer(n, dtype=torch.int32, device=device)
++    destinations = CpuGpuBuffer(len(groups), n, dtype=torch.int32, device=device)
++    pointers = CpuGpuBuffer(len(groups), dtype=torch.int64, device=device)
++    boundaries = torch.zeros(n, dtype=torch.int32, device=device)
++    status = torch.zeros(n, dtype=torch.int64, device=device)
++    tables = [torch.empty((n, slots + 1), dtype=torch.int32, device=device)
++              for _ in groups]
++    used_destinations = set()
++    for row, req_id in enumerate(batch.req_ids):
++        ticket = plans.get(req_id)
++        if ticket is None:
++            continue
++        _, boundary, start, scheduled, drafts, dests = ticket
++        num_draft_tokens = (None if batch.num_draft_tokens_per_req is None
++                            else int(batch.num_draft_tokens_per_req[row]))
++        query_span = (batch.query_start_loc_np[row + 1]
++                      - batch.query_start_loc_np[row])
++        computed_tokens = int(batch.num_computed_tokens_np[row])
++        no_mtp_batch = (os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1"
++                        and num_draft_tokens is None
++                        and drafts == 0 and slots == 1 and scheduled == 1)
++        if (drafts != slots - 1 or scheduled != slots
++                or set(dests) != set(groups)
++                or batch.idx_mapping_np[row] < 0
++                or computed_tokens != start
++                or batch.num_scheduled_tokens[row] != slots
++                or query_span != slots
++                or (num_draft_tokens is None and not no_mtp_batch)
++                or (num_draft_tokens is not None and num_draft_tokens != drafts)
++                or output.num_scheduled_tokens[req_id] != slots
++                or len(output.scheduled_spec_decode_tokens.get(req_id, ())) != drafts):
++            raise ValueError(
++                "EXP478 V2 worker and scheduler metadata differ: "
++                f"slots={slots}, drafts={drafts}, scheduled={scheduled}, "
++                f"num_draft_tokens_per_req={num_draft_tokens}, "
++                f"start={start}, computed={computed_tokens}, "
++                f"query_span={query_span}, groups={len(groups)}")
++        starts.np[row] = start
++        planned.np[row] = boundary
++        for g, group in enumerate(groups):
++            dest = dests[group]
++            if dest <= 0 or dest in used_destinations:
++                raise ValueError("EXP478 V2 snapshot destinations must be distinct")
++            used_destinations.add(dest)
++            destinations.np[g, row] = dest
++    for g, table in enumerate(tables):
++        if block_tables[groups[g]].stride(0) != ctx.block_table_stride_req:
++            raise ValueError("EXP478 V2 live block table stride differs")
++        pointers.np[g] = table.data_ptr()
++    starts.copy_to_gpu()
++    planned.copy_to_gpu()
++    destinations.copy_to_gpu()
++    pointers.copy_to_gpu()
++    prepare_v2_kernel[(n,)](
++        batch.idx_mapping, computed, model_state._mamba_state_idx_gpu,
++        batch.query_start_loc, starts.gpu, planned.gpu, destinations.gpu,
++        ctx.block_table_ptrs, pointers.gpu, boundaries, status,
++        ctx.block_table_stride_req, slots + 1,
++        MAX_REQS=model_state.max_num_reqs, NUM_REQS=n, NUM_GROUPS=len(groups),
++        SLOTS=slots, MAMBA_BLOCK=ctx.block_size)
++    batch._exp478_copy_owner = (ctx, starts, planned, destinations, pointers,
++                                boundaries, status, tables)
++
++
++@triton.jit
++def stage_accepted_start_kernel(idx_mapping, computed, starts, MAX_REQS: tl.constexpr):
++    row = tl.program_id(0)
++    slot = tl.load(idx_mapping + row)
++    start = tl.load(computed + slot, mask=(slot >= 0) & (slot < MAX_REQS), other=-1)
++    tl.store(starts + row, start)
++
++
++@triton.jit
++def accepted_frontier_kernel(starts, query_starts, drafts, accepted, status):
++    row = tl.program_id(0)
++    start = tl.load(starts + row)
++    span = tl.load(query_starts + row + 1) - tl.load(query_starts + row)
++    draft_count = tl.load(drafts + row)
++    sampled = tl.load(accepted + row)
++    value = tl.full((), -1, tl.int64)
++    # Zero-sample prefill cannot publish accepted target state.
++    if sampled == 0:
++        value = tl.full((), 0, tl.int64)
++    elif ((start >= 0) & (span >= draft_count + 1) & (draft_count >= 0)
++          & (sampled >= 1) & (sampled <= draft_count + 1)):
++        end = start + span - draft_count + sampled - 1
++        value = start.to(tl.int64) * 4294967296 + end.to(tl.int64)
++    tl.store(status + row, value)
++
++
++def stage_accepted_v2(model_state, output, batch, computed):
++    """Capture the actual target input position for every verification row."""
++    batch._exp515_accepted_owner = None
++    ctx = model_state._mamba_ctx
++    if (os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") != "1"
++            or os.environ.get("EXP515_ACCEPTED_TOKEN_OFFLOAD", "0") != "1"
++            or ctx is None or ctx.aligned_state_indices.shape[-1] <= 1):
++        return
++    n = batch.num_reqs
++    drafts = CpuGpuBuffer(n, dtype=torch.int32, device=computed.device)
++    for row, req_id in enumerate(batch.req_ids):
++        count = len(output.scheduled_spec_decode_tokens.get(req_id, ()))
++        metadata = (0 if batch.num_draft_tokens_per_req is None
++                    else int(batch.num_draft_tokens_per_req[row]))
++        span = int(batch.query_start_loc_np[row + 1] - batch.query_start_loc_np[row])
++        if (count != metadata or span != output.num_scheduled_tokens[req_id]
++                or span < count + 1):
++            raise ValueError("EXP515 accepted-boundary input metadata differs")
++        drafts.np[row] = count
++    starts = torch.empty(n, dtype=torch.int32, device=computed.device)
++    drafts.copy_to_gpu()
++    stage_accepted_start_kernel[(n,)](batch.idx_mapping, computed, starts,
++                                     MAX_REQS=model_state.max_num_reqs)
++    # Per-step buffers survive until the AsyncOutput copy event completes.
++    batch._exp515_accepted_owner = (starts, drafts, batch.query_start_loc)
++
++
++def accepted_status_v2(batch, accepted):
++    owner = getattr(batch, "_exp515_accepted_owner", None)
++    if owner is None:
++        return None
++    starts, drafts, query_starts = owner
++    status = torch.empty(batch.num_reqs, dtype=torch.int64, device=accepted.device)
++    share_accepted_counts(accepted)
++    accepted_frontier_kernel[(batch.num_reqs,)](starts, query_starts, drafts.gpu,
++                                               accepted, status)
++    confirm_rank_status(status)
++    return status
++
++
++def stage_v2_checked(model_state, output, batch, block_tables, computed) -> None:
++    """Synchronize rank-local MRV2 metadata errors before the model forward."""
++    plans = getattr(output, "exp478_spec_reply_checkpoints", {})
++    error = None
++    try:
++        if (os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1"
++                and os.environ.get("EXP515_ACCEPTED_TOKEN_OFFLOAD", "0") == "1"):
++            stage_accepted_v2(model_state, output, batch, computed)
++        else:
++            batch._exp515_accepted_owner = None
++        if plans:
++            stage_v2(model_state, output, batch, block_tables, computed)
++        else:
++            batch._exp478_plan_active = False
++    except Exception as exc:
++        error = exc
++    if plans or getattr(batch, "_exp515_accepted_owner", None) is not None or error is not None:
++        status = torch.tensor([int(error is not None)], dtype=torch.int32,
++                              device=computed.device)
++        confirm_rank_status(status)
++    if error is not None:
++        raise error
++
++
++def snapshot_v2(model_state, batch, accepted, output) -> None:
++    """Copy before AsyncOutput creates its main-to-copy-stream dependency."""
++    accepted_status = (accepted_status_v2(batch, accepted)
++        if getattr(batch, "_exp515_accepted_owner", None) is not None else None)
++    owner = getattr(batch, "_exp478_copy_owner", None)
++    if not getattr(batch, "_exp478_plan_active", False):
++        if accepted_status is not None:
++            empty = torch.zeros_like(accepted_status)
++            output.exp478_spec_reply_checkpoint_status = torch.stack((empty, accepted_status), dim=1)
++            output._exp478_copy_owner = (getattr(batch, "_exp515_accepted_owner"), accepted_status)
++        return
++    # Agree that every worker has the per-step owner before any rank copies.
++    owner_status = torch.tensor([int(owner is not None)], dtype=torch.int32,
++                                device=accepted.device)
++    confirm_rank_status(owner_status)
++    if owner is None:
++        raise RuntimeError("EXP478 V2 copy owner is missing on a TP rank")
++    # Use the exact num_sampled tensor that stock postprocess_sampled consumes.
++    share_accepted_counts(accepted)
++    ctx, starts, _, _, pointers, boundaries, status, tables = owner
++    context_status = torch.tensor(
++        [int(ctx is model_state._mamba_ctx)], dtype=torch.int32,
++        device=accepted.device)
++    confirm_rank_status(context_status)
++    if not bool(context_status.item()):
++        raise ValueError("EXP478 V2 copy context changed during forward")
++    slots = ctx.aligned_state_indices.shape[-1]
++    copy_error = None
++    try:
++        snapshot_kernel[(batch.num_reqs, ctx.num_states, _TEMPORAL_TILES)](
++            accepted, starts.gpu, boundaries, pointers.gpu, tables[0].stride(0),
++            ctx.state_base_addrs, ctx.state_block_strides, ctx.state_elem_sizes,
++            ctx.state_inner_sizes, ctx.state_conv_widths, ctx.state_group_indices,
++            ctx.state_dim_row_count, ctx.state_dim_row_stride,
++            NUM_SPEC=slots - 1, DS=is_conv_state_dim_first(), TILES=_TEMPORAL_TILES,
++            status=status, WITH_STATUS=True)
++    except Exception as exc:
++        copy_error = exc
++    copy_error_status = torch.tensor(
++        [int(copy_error is not None)], dtype=torch.int32, device=accepted.device)
++    confirm_rank_status(copy_error_status)
++    if copy_error is not None:
++        raise copy_error
++    confirm_rank_status(status)
++    # Per-step buffers stay owned until AsyncOutput's copy event completes.
++    output._exp478_copy_owner = (owner, getattr(batch, "_exp515_accepted_owner", None), accepted_status)
++    output.exp478_spec_reply_checkpoint_status = (status if accepted_status is None
++        else torch.stack((status, accepted_status), dim=1))

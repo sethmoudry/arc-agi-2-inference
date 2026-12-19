@@ -1,0 +1,86 @@
+{
+  "base": {
+    "canonical_base_commit": "c7015c854dfb9ddc524f930fee22fabb1c4dc10a",
+    "receipt_sha256": "1b1ea1ec7b93f2713259bde98080a894be54e2bd2d7b589251c9a34a004c467b"
+  },
+  "component": "compact_mamba",
+  "composition": {
+    "pair_split_manifest_sha256": "c82c41d536ea563ee9e0452e348fa2b099e5e3c25a58929a2f802e3b120d5116"
+  },
+  "dependencies": [
+    {
+      "path": "sglang/srt/layers/attention/hybrid_linear_attn_backend.py",
+      "role": "Mamba state and attention integration used by the compact-state path.",
+      "sha256": "c0521e84f2c24e5452a2dea3ff58869995474721dcc24a0dfd014648b759600c"
+    },
+    {
+      "path": "sglang/srt/managers/scheduler_components/batch_result_processor.py",
+      "role": "Mamba state cleanup and request lifecycle integration.",
+      "sha256": "8c9626605546de2bc54d5f25a7ae16caeb9ec96e273af50adf91076df543e05b"
+    },
+    {
+      "path": "sglang/srt/mem_cache/allocator/mamba.py",
+      "role": "Mamba slot allocation and eviction behavior.",
+      "sha256": "b3d4561b7f96aa55f615c491b3d5a8c8e72e156fd7e6cf639ee7f87cfd80674c"
+    },
+    {
+      "path": "sglang/srt/mem_cache/common.py",
+      "role": "Shared cache lock and transfer types.",
+      "sha256": "ce37baebaf59dc65a60d23da81d29a2d13574355a39227ab9797335e4f2c9a5c"
+    },
+    {
+      "path": "sglang/srt/mem_cache/memory_pool.py",
+      "role": "Mamba device pool copy operations.",
+      "sha256": "69f7c90f53c58317fd25cd5c15d85cc425de5f6e8c028a55a40c0f62432a2e84"
+    },
+    {
+      "path": "sglang/srt/mem_cache/pool_host/mamba.py",
+      "role": "Mamba HiCache host transfer path.",
+      "sha256": "67cd42cbd8cd583cb485b7857c31fdbf97ceabde0383cff2f9b13aab6175f1df"
+    }
+  ],
+  "files": [
+    {
+      "after_sha256": "5a023606e9b68a7ccf5de0d9368757afff7f12577ec62ef69da7eee3533b2bb4",
+      "before_sha256": "ab4115661a53c27d39de7bfdbb5e48bd5e20f5a3398b4b6b992c1695da215634",
+      "path": "sglang/srt/managers/schedule_batch.py"
+    },
+    {
+      "after_sha256": "64aedbc50cb3cd2cc68863cfdf81a774c59a095fd8fed1e0a1455c06f3df65a0",
+      "before_sha256": "5adfffa1cba6202884937ceadacffa6513b11c937fa5c4fc01cf7370b76decb0",
+      "path": "sglang/srt/managers/schedule_policy.py"
+    },
+    {
+      "after_sha256": "6b5db271735798528e1662f306455a6ebad93ee7edaed73c1bb3eee64cc8fcd6",
+      "before_sha256": "79d5c142c309a1a8153310da44dfe5cc21a93e2b6abd6e859878ac1179baf666",
+      "path": "sglang/srt/mem_cache/allocation.py"
+    },
+    {
+      "after_sha256": "3825c263859a0a283395fa375dd24f9454671659423036553bf4d7efaa3145c0",
+      "before_sha256": "585989bc9054c1a8a6f401a0ea160d30b2b222f12625301c51cd1230edcb85ea",
+      "path": "sglang/srt/mem_cache/kv_cache_configurator.py"
+    },
+    {
+      "after_sha256": "da8878d01eafaa24bbcf3c0638cb656371ab38a9fa94b32db08ca3783bf97c73",
+      "before_sha256": "f529c0f966ff9bd69dcb27b79ae6b20d18eaa43860095b1585900f0771fb6a5d",
+      "path": "sglang/srt/mem_cache/unified_cache/components/mamba_component.py"
+    },
+    {
+      "after_sha256": "90155958a6417858cd8502ce0e3b24a87283efe4123f0f4bb89cc3a54e5ca5da",
+      "before_sha256": "9201c89377622efa281c9a9841e68bd96c31c110fee476331c7218749a026659",
+      "path": "sglang/srt/mem_cache/unified_radix_cache.py"
+    },
+    {
+      "after_sha256": "58e42c214acd0943661edf6ec354e3382eb46facd067546b8624ad61d2c6c2b3",
+      "before_sha256": "da26607f11155dfc0930a1f5a9725582a80d6ec03982470eddf265378f5f9d44",
+      "path": "sglang/srt/server_args.py"
+    },
+    {
+      "after_sha256": "52a43c75852930680277f96a938eb051da29e4da6e64ef55237fc9568ec3a7e9",
+      "before_sha256": null,
+      "path": "sglang/srt/mem_cache/mamba_compact.py"
+    }
+  ],
+  "schema_version": 1,
+  "switch": "SGLANG_MAMBA_COMPACT_STATE=1"
+}

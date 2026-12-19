@@ -1,0 +1,7 @@
+# CPU checks. The Linux serving runtime uses its sealed package archive.
+aiohttp>=3.10
+fastapi>=0.115
+numpy>=1.26
+Pillow>=10
+pytest>=8
+torch>=2.6

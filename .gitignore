@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.DS_Store
+scratch/
+sglang_harness/pair_split/scratch/
+sglang_harness/driver/results/
+sglang_harness/driver/cache/
+sglang_harness/driver/receipts/

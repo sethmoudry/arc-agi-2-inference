@@ -1,0 +1,41 @@
+{
+  "scope": "Public hostnames only. Original hashes preserve provenance. Source patches do not change these references.",
+  "files": [
+    {
+      "path": "src/base/vllm/v1/core/kv_cache_utils.py",
+      "source_sha256": "816aea33eaa28a15b8d739be602a877aa0be1a8ec83853cdc92412dcdd137b4e",
+      "packaged_sha256": "2fe3e8c880f46e7fdfb61be1c741fadd9587b31da24728607bcf352699565db2",
+      "reason": "Remove public documentation hostnames from comments and diagnostic text. No model calculation changes."
+    },
+    {
+      "path": "src/base/vllm/v1/worker/gpu/model_runner.py",
+      "source_sha256": "8d977910f405dda08f0da8aa9520817c25297fb38ea2d927c03ad9180318a01f",
+      "packaged_sha256": "1671e2d7ff83841ea68612298ee33c72dbeae06cb059def38611ea2e835ef2c2",
+      "reason": "Remove public documentation hostnames from comments and diagnostic text. No model calculation changes."
+    },
+    {
+      "path": "src/base/vllm/v1/core/sched/scheduler.py",
+      "source_sha256": "2e40ef136b96d31ddf0cb79d3a85614e81143371eb0854362dd0b7b8c86c78db",
+      "packaged_sha256": "4b3ae190af2fe1b837b3c45ebaaf44a6b029546a92706987e82624aa2a5393b1",
+      "reason": "Remove public documentation hostnames from comments and diagnostic text. No model calculation changes."
+    },
+    {
+      "path": "src/final/vllm/v1/core/kv_cache_utils.py",
+      "source_sha256": "d7969e3855630f7eafae69f8d18a330d3843c8d96ad5a72559b2912d7dd610fd",
+      "packaged_sha256": "564a7ccfc7f84c712b2478a7f32efcc97067ba7726dafc3fe5ffa79faf81438e",
+      "reason": "Remove public documentation hostnames from comments and diagnostic text. No model calculation changes."
+    },
+    {
+      "path": "src/final/vllm/v1/worker/gpu/model_runner.py",
+      "source_sha256": "21e92ce04bd20fa1a89e207a1d98ad6f21a8cccacf9131f762a42b07c07eda67",
+      "packaged_sha256": "683638748fde7b2ccbc32658b26f27f3a06b7c0b2cf154cf1b240c6555184a7c",
+      "reason": "Remove public documentation hostnames from comments and diagnostic text. No model calculation changes."
+    },
+    {
+      "path": "src/final/vllm/v1/core/sched/scheduler.py",
+      "source_sha256": "eda10c06f512b42d03af26cddfd03decbfdaac69f29574a5c0b21aa82481f3c9",
+      "packaged_sha256": "f764ce69bbf7e832f8895a13e57bec3c654918095b22b58ee4c7128942045c95",
+      "reason": "Remove public documentation hostnames from comments and diagnostic text. No model calculation changes."
+    }
+  ]
+}

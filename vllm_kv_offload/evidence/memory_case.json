@@ -1,0 +1,10 @@
+{
+  "source": "User handoff steer; operational example, separate from the four-L4 proof receipts",
+  "cgroup_limit_gib": 173,
+  "approx_pinned_ple_gb": 52,
+  "observed_free_mib": 738,
+  "approx_elapsed_minutes": 25,
+  "recommended_minimum_reserve_gib": "12-16",
+  "start_pool_gib_per_rank": 2,
+  "note": "PLE means the model embedding tables kept in pinned host memory. The source pool limit covers all ranks together. Include file cache in cgroup usage. Measure the combined server and solver peak in a long run."
+}

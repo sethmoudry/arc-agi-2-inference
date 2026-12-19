@@ -1,0 +1,3 @@
+# The installer uses only the Python standard library.
+# These tests ran on the Mac with PyTorch 2.11.0. No CUDA or Triton is needed.
+torch>=2.6

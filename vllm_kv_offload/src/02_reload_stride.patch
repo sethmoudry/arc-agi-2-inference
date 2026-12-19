@@ -1,0 +1,37 @@
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/worker.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/worker.py
+@@ -106,11 +106,15 @@
+                 byte_offset = ref.storage_offset() * elem_size
+                 # Packed layouts (e.g. DSv4) interleave layers per block, so the
+                 # attention tensor's stride(0) (the manager-block stride) exceeds
+                 # page_size_bytes; other layouts have stride(0) == page_size_bytes.
++                # Packed EXP515 views use the actual manager-block stride for
++                # recurrent pages too. Their layer pages can share a slab.
+                 block_stride_bytes = (
+                     ref.stride(0) * elem_size
+-                    if isinstance(layer_kv_cache_spec, AttentionSpec)
++                    if (isinstance(layer_kv_cache_spec, AttentionSpec)
++                        or (isinstance(layer_kv_cache_spec, MambaSpec)
++                            and os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1"))
+                     else page
+                 )
+                 tensors_per_block[layer_name] = (
+                     torch.tensor([], dtype=torch.int8, device=ref.device).set_(
+@@ -134,9 +138,16 @@
+                     raise NotImplementedError
+ 
+         from vllm.v1.core import spec_reply_offload as exp482
+         if exp482.enabled(self.vllm_config):
+-            exp482.check_worker_pages(tensors_per_block)
++            if os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1":
++                # Different cache groups intentionally overlay the same slab.
++                # Blocks are owned by one group, so validate within each group.
++                for group in selected_groups:
++                    exp482.check_worker_pages({name: tensors_per_block[name]
++                                               for name in group.layer_names})
++            else:
++                exp482.check_worker_pages(tensors_per_block)
+ 
+         # Packed layouts (e.g. DSv4) interleave all layers within each manager
+         # block: a layer view's block stride exceeds its page size. Offload the
+         # whole packed block as a single transfer region.

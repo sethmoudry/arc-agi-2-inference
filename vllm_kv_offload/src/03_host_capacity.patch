@@ -1,0 +1,31 @@
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
+@@ -53,8 +53,14 @@
+     """
+     spec = group.kv_cache_spec
+     if isinstance(spec, UniformTypeKVCacheSpecs):
+         return spec.page_size_bytes
++    if os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1":
++        aggregate = getattr(group, "_exp515_unflattened_page_size_bytes", None)
++        if aggregate is not None:
++            if not isinstance(aggregate, int) or isinstance(aggregate, bool) or aggregate <= 0:
++                raise ValueError("Invalid preserved EXP515 cache group size")
++            return aggregate
+     return spec.page_size_bytes * len(group.layer_names)
+ 
+ 
+ def build_offloading_config(
+--- a/vllm/v1/core/kv_cache_utils.py
++++ b/vllm/v1/core/kv_cache_utils.py
+@@ -2453,8 +2453,11 @@
+     # an arbitrary one to initialize the scheduler.
+     cfg = copy.deepcopy(kv_cache_configs[0])
+     for group in cfg.kv_cache_groups:
+         if isinstance(group.kv_cache_spec, UniformTypeKVCacheSpecs):
++            if os.environ.get("EXP515_PACKED_NATIVE_OFFLOAD", "0") == "1":
++                # Preserve the per-layer aggregate before scheduler flattening.
++                group._exp515_unflattened_page_size_bytes = group.kv_cache_spec.page_size_bytes
+             # All layers in the UniformTypeKVCacheSpecs have the same type,
+             # so use an arbitrary one to initialize the scheduler.
+             group.kv_cache_spec = next(
+                 iter(group.kv_cache_spec.kv_cache_specs.values())

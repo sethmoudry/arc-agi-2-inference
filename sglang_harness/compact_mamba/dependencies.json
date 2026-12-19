@@ -1,0 +1,11 @@
+{
+  "files": {
+    "sglang/srt/layers/attention/hybrid_linear_attn_backend.py": "c0521e84f2c24e5452a2dea3ff58869995474721dcc24a0dfd014648b759600c",
+    "sglang/srt/managers/scheduler_components/batch_result_processor.py": "8c9626605546de2bc54d5f25a7ae16caeb9ec96e273af50adf91076df543e05b",
+    "sglang/srt/mem_cache/allocator/mamba.py": "b3d4561b7f96aa55f615c491b3d5a8c8e72e156fd7e6cf639ee7f87cfd80674c",
+    "sglang/srt/mem_cache/common.py": "ce37baebaf59dc65a60d23da81d29a2d13574355a39227ab9797335e4f2c9a5c",
+    "sglang/srt/mem_cache/memory_pool.py": "69f7c90f53c58317fd25cd5c15d85cc425de5f6e8c028a55a40c0f62432a2e84",
+    "sglang/srt/mem_cache/pool_host/mamba.py": "67cd42cbd8cd583cb485b7857c31fdbf97ceabde0383cff2f9b13aab6175f1df"
+  },
+  "source": "Exact unchanged runtime dependency fixtures; source tree is not vendored in the canonical checkout."
+}

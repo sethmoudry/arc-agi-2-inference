@@ -1,0 +1,80 @@
+{
+  "schema": "p525.capacity-fix-full-validation.v1",
+  "observed_et": "2026-10-28 02:46 EDT",
+  "fix_install": {
+    "installer_sha256": "be3f0c0c8fc0eed642c99101a410c9c2dfbb537279047c6d3d276f7258044506",
+    "runtime_files": [
+      {
+        "path": "kv_cache_utils.py",
+        "before_sha256": "816aea33eaa28a15b8d739be602a877aa0be1a8ec83853cdc92412dcdd137b4e",
+        "after_sha256": "d7969e3855630f7eafae69f8d18a330d3843c8d96ad5a72559b2912d7dd610fd"
+      },
+      {
+        "path": "config.py",
+        "before_sha256": "4968d1e2dee1464502c0c225a10df05a72ecff524f3ace8c6de081116222b391",
+        "after_sha256": "8b0649b9a2309de62dc916630a192e6cfa59d46e3cd50b8d40d3fa2bdf0b9f53"
+      }
+    ]
+  },
+  "four_history_reload": {
+    "status": "passed_diagnostic",
+    "diagnostic_only": true,
+    "natural_eviction_proof": false,
+    "eviction_method": "explicit idle GPU-only prefix reset; external CPU cache retained",
+    "store_complete_count": 86,
+    "load_complete_count": 4,
+    "all_exact_ids": true,
+    "all_exact_logprobs": true,
+    "matched_reload_count": 4
+  },
+  "one_history_bytes": {
+    "stage": "complete",
+    "controls_stable": true,
+    "exact_ids": true,
+    "exact_logprobs": true,
+    "byte_gate_passed": true,
+    "required_compared_pages": 1220,
+    "rank_summary": [
+      {
+        "rank": 0,
+        "compared_pages_including_ring": 317,
+        "differing_pages": 12,
+        "differences_group7_raw_qsa_ring_only": true,
+        "reload_errors": [],
+        "resident_errors": []
+      },
+      {
+        "rank": 1,
+        "compared_pages_including_ring": 317,
+        "differing_pages": 12,
+        "differences_group7_raw_qsa_ring_only": true,
+        "reload_errors": [],
+        "resident_errors": []
+      },
+      {
+        "rank": 2,
+        "compared_pages_including_ring": 317,
+        "differing_pages": 12,
+        "differences_group7_raw_qsa_ring_only": true,
+        "reload_errors": [],
+        "resident_errors": []
+      },
+      {
+        "rank": 3,
+        "compared_pages_including_ring": 317,
+        "differing_pages": 12,
+        "differences_group7_raw_qsa_ring_only": true,
+        "reload_errors": [],
+        "resident_errors": []
+      }
+    ],
+    "raw_qsa_ring_group7_excluded_from_gate": true
+  },
+  "diagnostic_guards_removed": true,
+  "qualification": "Fix correctness evidence only. Four-history test used an explicit idle GPU-only prefix reset, so it is not natural eviction proof. No throughput is measured here. Group 7 differences are the raw QSA ring and are reported separately from the required byte gate.",
+  "provenance": {
+    "source_label": "throughput/capacity_fix_full_validation.json",
+    "source_sha256": "adecd49a18e6020360653c4f47c7850c1eb9adc64d93c5ed3ed47b2f1d003aed",
+    "kind": "redacted extract; not a new GPU run"
+  }
+}

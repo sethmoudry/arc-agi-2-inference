@@ -1,0 +1,101 @@
+{
+  "component": "production_stack_test_fixtures",
+  "files": [
+    {
+      "path": "sglang/srt/arg_groups/overrides.py",
+      "sha256": "068708bd21bde540ddae3eb1c22eb406baba18887837228659ad0ac7ae7d4f8b",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/arg_groups/overrides.py"
+    },
+    {
+      "path": "sglang/srt/layers/attention/qsa/graph_metadata.py",
+      "sha256": "453916a3127af68322d248b692eec14ed90a716b13aebae0e88772ce6c7a8c82",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/layers/attention/qsa/graph_metadata.py"
+    },
+    {
+      "path": "sglang/srt/layers/attention/qsa/metadata.py",
+      "sha256": "fc7540d7cdff7831ed0de405a625bdec203c8185c0e3154424faea81ec97b518",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/layers/attention/qsa/metadata.py"
+    },
+    {
+      "path": "sglang/srt/layers/attention/qsa/qsa_indexer.py",
+      "sha256": "96ec904fec1d96c89abc4901437b25163c41909211cb8c4c1a470f8c27c66971",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/layers/attention/qsa/qsa_indexer.py"
+    },
+    {
+      "path": "sglang/srt/layers/attention/qwen_sparse_attn_backend.py",
+      "sha256": "d1e6963ebb6fe51dbb5b3909116972cba08b4c39eb5e267082ca94cbf837e751",
+      "source": "pair_split/tests/fixtures/base/sglang/srt/layers/attention/qwen_sparse_attn_backend.py"
+    },
+    {
+      "path": "sglang/srt/mem_cache/hybrid_cache/hybrid_pool_assembler.py",
+      "sha256": "b9f7f3f3fee845a6e6ff394aa238f1cd694ff6ddb12de51d27a8044f1086d0ba",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/mem_cache/hybrid_cache/hybrid_pool_assembler.py"
+    },
+    {
+      "path": "sglang/srt/mem_cache/kv_cache_configurator.py",
+      "sha256": "1d63f62ecf2ee20e1e9aa04c536d38d51484b61d01e1c412b551959082650fc3",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/mem_cache/kv_cache_configurator.py"
+    },
+    {
+      "path": "sglang/srt/mem_cache/pool_host/mha.py",
+      "sha256": "ba8321d95d1782274ee8dcc05e3613e7543b28609fb902ce19f94f1f9fe189ab",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/mem_cache/pool_host/mha.py"
+    },
+    {
+      "path": "sglang/srt/mem_cache/pool_host/qsa.py",
+      "sha256": "39abc50c73606e48f7051ada34666478bfcd1f4ea75a53f48ff9a53fd73cc3fb",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/mem_cache/pool_host/qsa.py"
+    },
+    {
+      "path": "sglang/srt/mem_cache/qsa_kv_pool.py",
+      "sha256": "6c485957c335f9ec4233f512e77930adb8fc20c667301748b0ca39cd491573c0",
+      "source": "pair_split/tests/fixtures/base/sglang/srt/mem_cache/qsa_kv_pool.py"
+    },
+    {
+      "path": "sglang/srt/model_executor/model_runner.py",
+      "sha256": "8d84ad370871e4073973922d3b0cf4231bd3b4c793c0275e3c3b11370eba57a8",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/model_executor/model_runner.py"
+    },
+    {
+      "path": "sglang/srt/model_executor/pool_configurator.py",
+      "sha256": "1552a9d70a042c189902e695f56f015bfc1c360cb6f9cbbee4b7815fa2ad94db",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/model_executor/pool_configurator.py"
+    },
+    {
+      "path": "sglang/srt/server_args.py",
+      "sha256": "68137576b47a67e909ca953f5d8c094a5561ca4a4acd4bf24e6d234ea62d8018",
+      "source": "pair_split/tests/fixtures/base/sglang/srt/server_args.py"
+    },
+    {
+      "path": "sglang/kernels/ops/attention/dcp_kernels.py",
+      "sha256": "491b0fd6db3c8fd04d1b287026f1e9108a58e217eeeeb5e6519efeaef0984736",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/kernels/ops/attention/dcp_kernels.py"
+    },
+    {
+      "path": "sglang/srt/layers/dcp/comm.py",
+      "sha256": "26eb9e95396c41bc8cd9bdd403241d62c2983837f32f528d9b2387b7fd97869a",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/layers/dcp/comm.py"
+    },
+    {
+      "path": "sglang/srt/distributed/parallel_state.py",
+      "sha256": "7aa08e2ac9d38054dabf78743b612c974b10be94acfc9258167bf0f0f2b46e93",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/distributed/parallel_state.py"
+    },
+    {
+      "path": "sglang/srt/distributed/device_communicators/pynccl.py",
+      "sha256": "54552a59dca74451e5553d8684a0ab112a7c8abf5b7b4c6ad524322f30a1e6ac",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/distributed/device_communicators/pynccl.py"
+    },
+    {
+      "path": "sglang/srt/distributed/device_communicators/pynccl_wrapper.py",
+      "sha256": "e1d5df28ee32a5fe19238834107c6b2c9b2b33b28e8300d7fa337e28d4ecb4b5",
+      "source": "compact_mamba/tests/fixtures/runtime_base/sglang/srt/distributed/device_communicators/pynccl_wrapper.py"
+    },
+    {
+      "path": "sglang/srt/mem_cache/memory_pool.py",
+      "sha256": "69f7c90f53c58317fd25cd5c15d85cc425de5f6e8c028a55a40c0f62432a2e84",
+      "source": "pair_split/tests/fixtures/base/sglang/srt/mem_cache/memory_pool.py"
+    }
+  ],
+  "schema_version": 1
+}

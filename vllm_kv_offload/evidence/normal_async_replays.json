@@ -1,0 +1,221 @@
+{
+  "runs": [
+    {
+      "schema": "p525-offload-on-replay.v1",
+      "observed_et": "2026-10-28 03:05 EDT",
+      "mode": "offload_on",
+      "workers": 12,
+      "workload": "recorded_full_history",
+      "status": "completed",
+      "elapsed_s": 600.0221897920128,
+      "turn_count": 35,
+      "error_count": 0,
+      "errors": [],
+      "generation_tokens_before": 147043.0,
+      "generation_tokens_after": 282657.0,
+      "generation_tokens_delta": 135614.0,
+      "counter_interval_midpoint_s": 600.0090159849497,
+      "counter_interval_uncertainty_s": 0.008919309941120446,
+      "generation_tokens_per_s": 226.0199370127493,
+      "metric_basis": "generation_tokens_total delta / counter_interval_midpoint_s; mixed recorded full-history replay, not pure decode",
+      "guard_provenance": {
+        "guarded_600s_run_is_separate_diagnostic": true,
+        "transfer_guard_removed_all_ranks": true,
+        "ranks": [
+          {
+            "rank": 0,
+            "both_handlers_removed": true
+          },
+          {
+            "rank": 1,
+            "both_handlers_removed": true
+          },
+          {
+            "rank": 2,
+            "both_handlers_removed": true
+          },
+          {
+            "rank": 3,
+            "both_handlers_removed": true
+          }
+        ],
+        "cuda_launch_blocking_unset": true
+      },
+      "server_config": {
+        "max_num_seqs": "24",
+        "capture_config": {
+          "cudagraph_capture_sizes": [
+            1,
+            2,
+            4,
+            8,
+            12,
+            16,
+            20,
+            24
+          ]
+        },
+        "kv_offloading_size": "48",
+        "kv_offloading_backend": "native",
+        "CUDA_LAUNCH_BLOCKING": "<unset>",
+        "guard_or_diagnostic_environment": {},
+        "checkpoint_enabled": "1",
+        "packed_native_offload": "1",
+        "pair_preprofile_warmup": "1",
+        "pair_mtp_warmup": "0",
+        "profiler_capture_torch": false
+      },
+      "raw_result_sha256": "e6b13f1520b4df2bd4f0a4f58274bebfe40d9c439a308f4a6f32b5e036e08b63",
+      "provenance": {
+        "source_label": "throughput/offload_on_12_replay.json",
+        "source_sha256": "9686912469bd235d12541ea29db78601bd0af4b06ce14d4cc3641f7c3db61f7b",
+        "kind": "redacted extract; not a new GPU run"
+      }
+    },
+    {
+      "schema": "p525-offload-on-replay.v1",
+      "observed_et": "2026-10-28 03:15 EDT",
+      "mode": "offload_on",
+      "workers": 20,
+      "workload": "recorded_full_history",
+      "status": "completed",
+      "elapsed_s": 600.0227982569486,
+      "turn_count": 44,
+      "error_count": 0,
+      "errors": [],
+      "generation_tokens_before": 282657.0,
+      "generation_tokens_after": 448890.0,
+      "generation_tokens_delta": 166233.0,
+      "counter_interval_midpoint_s": 600.0089911910472,
+      "counter_interval_uncertainty_s": 0.008851148071698844,
+      "generation_tokens_per_s": 277.05084830482184,
+      "metric_basis": "generation_tokens_total delta / counter_interval_midpoint_s; mixed recorded full-history replay, not pure decode",
+      "guard_provenance": {
+        "guarded_replay_separate_diagnostic": true,
+        "transfer_guard_removed_all_ranks": true,
+        "ranks": [
+          {
+            "rank": 0,
+            "both_handlers_removed": true
+          },
+          {
+            "rank": 1,
+            "both_handlers_removed": true
+          },
+          {
+            "rank": 2,
+            "both_handlers_removed": true
+          },
+          {
+            "rank": 3,
+            "both_handlers_removed": true
+          }
+        ],
+        "cuda_launch_blocking_unset": true
+      },
+      "server_config": {
+        "max_num_seqs": "24",
+        "capture_config": {
+          "cudagraph_capture_sizes": [
+            1,
+            2,
+            4,
+            8,
+            12,
+            16,
+            20,
+            24
+          ]
+        },
+        "kv_offloading_size": "48",
+        "kv_offloading_backend": "native",
+        "CUDA_LAUNCH_BLOCKING": "<unset>",
+        "guard_diagnostic_env": {},
+        "checkpoint_enabled": "1",
+        "packed_native_offload": "1",
+        "PAIR_preprofile_warmup": "1",
+        "PAIR_MTP_warmup": "0",
+        "torch_profiler_capture": false
+      },
+      "raw_result_sha256": "7af120bdc7f5f031fcb5c79d80114b50fe0e39eaf184d4d89981a6b1fd83cff1",
+      "provenance": {
+        "source_label": "throughput/offload_on_20_replay.json",
+        "source_sha256": "80ed2a3c48c767aa30e1e324eec91159062fe9b8584ed662a8ff375eeb177257",
+        "kind": "redacted extract; not a new GPU run"
+      }
+    },
+    {
+      "schema": "p525-offload-on-replay.v1",
+      "observed_et": "2026-10-28 03:25 EDT",
+      "mode": "offload_on",
+      "workers": 24,
+      "workload": "recorded_full_history",
+      "status": "completed",
+      "elapsed_s": 600.0343922190368,
+      "turn_count": 46,
+      "error_count": 0,
+      "errors": [],
+      "generation_tokens_before": 448890.0,
+      "generation_tokens_after": 635470.0,
+      "generation_tokens_delta": 186580.0,
+      "counter_interval_midpoint_s": 600.0094315405004,
+      "counter_interval_uncertainty_s": 0.009217590442858636,
+      "generation_tokens_per_s": 310.961778585652,
+      "metric_basis": "generation_tokens_total delta / counter_interval_midpoint_s; mixed recorded full-history replay, not pure decode",
+      "guard_provenance": {
+        "guarded_replay_separate_diagnostic": true,
+        "transfer_guard_removed_all_ranks": true,
+        "ranks": [
+          {
+            "rank": 0,
+            "both_handlers_removed": true
+          },
+          {
+            "rank": 1,
+            "both_handlers_removed": true
+          },
+          {
+            "rank": 2,
+            "both_handlers_removed": true
+          },
+          {
+            "rank": 3,
+            "both_handlers_removed": true
+          }
+        ],
+        "cuda_launch_blocking_unset": true
+      },
+      "server_config": {
+        "max_num_seqs": "24",
+        "capture_config": {
+          "cudagraph_capture_sizes": [
+            1,
+            2,
+            4,
+            8,
+            12,
+            16,
+            20,
+            24
+          ]
+        },
+        "kv_offloading_size": "48",
+        "kv_offloading_backend": "native",
+        "CUDA_LAUNCH_BLOCKING": "<unset>",
+        "guard_diagnostic_env": {},
+        "checkpoint_enabled": "1",
+        "packed_native_offload": "1",
+        "PAIR_preprofile_warmup": "1",
+        "PAIR_MTP_warmup": "0",
+        "torch_profiler_capture": false
+      },
+      "raw_result_sha256": "43ff98b048dcbd93758f60dee3dfd43ff4c9064b2dab2ad5e3b34ef970628715",
+      "provenance": {
+        "source_label": "throughput/offload_on_24_replay.json",
+        "source_sha256": "9815bb7679a7428d8624570e3979a02e1759f260df8915d966cfdbf8fcfd2453",
+        "kind": "redacted extract; not a new GPU run"
+      }
+    }
+  ],
+  "qualification": "Guard-free mixed full-history replay. These are not isolated decode rates. No new GPU validation ran for this handoff."
+}

@@ -1,0 +1,46 @@
+Pinned base e975732. Source excerpts for settings. These are not full modules.
+
+vllm/config/cache.py:256-265
+256:     kv_offloading_size: float | None = None
+257:     """Size of the KV cache offloading buffer in GiB. When TP > 1, this is
+258:     the total buffer size summed across all TP ranks. By default, this is set
+259:     to None, which means no KV offloading is enabled. When set, vLLM will
+260:     enable KV cache offloading to CPU using the kv_offloading_backend."""
+261: 
+262:     kv_offloading_backend: KVOffloadingBackend = "native"
+263:     """The backend to use for KV cache offloading. Supported backends include
+264:     'native' (vLLM native CPU offloading), 'lmcache'.
+265:     KV offloading is only activated when kv_offloading_size is set."""
+
+vllm/config/vllm.py:1078-1096
+1078:         # KV offloading is only activated when kv_offloading_size is set.
+1079:         if (kv_offloading_size := self.cache_config.kv_offloading_size) is None:
+1080:             return
+1081: 
+1082:         kv_offloading_backend = self.cache_config.kv_offloading_backend
+1083: 
+1084:         # If no KVTransferConfig is provided, create a default one.
+1085:         if self.kv_transfer_config is None:
+1086:             self.kv_transfer_config = KVTransferConfig()
+1087: 
+1088:         if kv_offloading_backend == "native":
+1089:             if envs.VLLM_USE_SIMPLE_KV_OFFLOAD:
+1090:                 config_connector = "SimpleCPUOffloadConnector"
+1091:             else:
+1092:                 config_connector = "OffloadingConnector"
+1093:             self.kv_transfer_config.kv_connector = config_connector
+1094:             self.kv_transfer_config.kv_connector_extra_config.update(
+1095:                 {"cpu_bytes_to_use": kv_offloading_size * (1 << 30)}
+1096:             )
+
+vllm/engine/arg_utils.py:1357-1366
+1357:         )
+1358:         cache_group.add_argument("--use-replayssm", **cache_kwargs["use_replayssm"])
+1359:         cache_group.add_argument(
+1360:             "--kv-offloading-size", **cache_kwargs["kv_offloading_size"]
+1361:         )
+1362:         cache_group.add_argument(
+1363:             "--kv-offloading-backend", **cache_kwargs["kv_offloading_backend"]
+1364:         )
+1365: 
+1366:         # Model weight offload related configs

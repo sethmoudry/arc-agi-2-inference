@@ -1,0 +1,13 @@
+{
+  "status": "passed",
+  "tests": 30,
+  "python_version": "Python 3.13.3",
+  "environment": "fresh venv; isolated Python mode; no system site packages",
+  "dependencies": "pytest 9.0.3 and its dependencies only",
+  "command": "python -I -B -m pytest -q -p no:cacheprovider tests",
+  "source": "fresh extracted ZIP copy",
+  "gpu_used": false,
+  "models_or_task_data_used": false,
+  "output": "..............................                                           [100%]\n30 passed in 0.51s",
+  "limitations": "CPU source and simulated layout tests only. No CUDA or GPU accuracy proof was added."
+}

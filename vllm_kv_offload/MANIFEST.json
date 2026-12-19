@@ -1,0 +1,437 @@
+{
+  "schema": "portable-kv-offload-manifest-v1",
+  "purpose": "Information only. No runtime gates.",
+  "self_entry": "MANIFEST.json is omitted to avoid a recursive size definition.",
+  "file_count_excluding_manifest": 107,
+  "total_bytes_excluding_manifest": 2759264,
+  "files": [
+    {
+      "path": "INTEGRATION.md",
+      "bytes": 17925
+    },
+    {
+      "path": "README.md",
+      "bytes": 9287
+    },
+    {
+      "path": "REDACTIONS.json",
+      "bytes": 2404
+    },
+    {
+      "path": "RENAMES.md",
+      "bytes": 1541
+    },
+    {
+      "path": "REVIEW.md",
+      "bytes": 2789
+    },
+    {
+      "path": "evidence/SUMMARY.md",
+      "bytes": 2934
+    },
+    {
+      "path": "evidence/base_identity.json",
+      "bytes": 1171
+    },
+    {
+      "path": "evidence/cpu_validation.json",
+      "bytes": 601
+    },
+    {
+      "path": "evidence/guarded_async_replay.json",
+      "bytes": 1858
+    },
+    {
+      "path": "evidence/matched_history_diagnostic.json",
+      "bytes": 1621
+    },
+    {
+      "path": "evidence/memory_case.json",
+      "bytes": 517
+    },
+    {
+      "path": "evidence/normal_async_replays.json",
+      "bytes": 7058
+    },
+    {
+      "path": "evidence/reload_and_bytes.json",
+      "bytes": 2818
+    },
+    {
+      "path": "evidence/secret_scan.json",
+      "bytes": 422
+    },
+    {
+      "path": "requirements-cpu.txt",
+      "bytes": 14
+    },
+    {
+      "path": "scripts/host_memory_watch.py",
+      "bytes": 6035
+    },
+    {
+      "path": "scripts/scan_package.py",
+      "bytes": 3319
+    },
+    {
+      "path": "src/01_rebased_port.patch",
+      "bytes": 121411
+    },
+    {
+      "path": "src/02_reload_stride.patch",
+      "bytes": 2194
+    },
+    {
+      "path": "src/03_host_capacity.patch",
+      "bytes": 1586
+    },
+    {
+      "path": "src/base/vllm/distributed/kv_transfer/kv_connector/utils.py",
+      "bytes": 24890
+    },
+    {
+      "path": "src/base/vllm/distributed/kv_transfer/kv_connector/v1/base.py",
+      "bytes": 26923
+    },
+    {
+      "path": "src/base/vllm/distributed/kv_transfer/kv_connector/v1/offloading/canonical_mapping.py",
+      "bytes": 16883
+    },
+    {
+      "path": "src/base/vllm/distributed/kv_transfer/kv_connector/v1/offloading/common.py",
+      "bytes": 3357
+    },
+    {
+      "path": "src/base/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py",
+      "bytes": 11989
+    },
+    {
+      "path": "src/base/vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py",
+      "bytes": 87723
+    },
+    {
+      "path": "src/base/vllm/distributed/kv_transfer/kv_connector/v1/offloading/worker.py",
+      "bytes": 13676
+    },
+    {
+      "path": "src/base/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py",
+      "bytes": 10242
+    },
+    {
+      "path": "src/base/vllm/v1/core/block_pool.py",
+      "bytes": 35961
+    },
+    {
+      "path": "src/base/vllm/v1/core/kv_cache_coordinator.py",
+      "bytes": 47449
+    },
+    {
+      "path": "src/base/vllm/v1/core/kv_cache_manager.py",
+      "bytes": 41742
+    },
+    {
+      "path": "src/base/vllm/v1/core/kv_cache_utils.py",
+      "bytes": 117792
+    },
+    {
+      "path": "src/base/vllm/v1/core/sched/async_scheduler.py",
+      "bytes": 3283
+    },
+    {
+      "path": "src/base/vllm/v1/core/sched/scheduler.py",
+      "bytes": 157546
+    },
+    {
+      "path": "src/base/vllm/v1/core/single_type_kv_cache_manager.py",
+      "bytes": 131104
+    },
+    {
+      "path": "src/base/vllm/v1/executor/abstract.py",
+      "bytes": 16290
+    },
+    {
+      "path": "src/base/vllm/v1/executor/multiproc_executor.py",
+      "bytes": 45224
+    },
+    {
+      "path": "src/base/vllm/v1/kv_cache_interface.py",
+      "bytes": 60618
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/base.py",
+      "bytes": 21331
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/config.py",
+      "bytes": 3250
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/common.py",
+      "bytes": 944
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/gpu_worker.py",
+      "bytes": 36173
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/manager.py",
+      "bytes": 17826
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/policies/arc.py",
+      "bytes": 7807
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/policies/base.py",
+      "bytes": 5204
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/policies/factory.py",
+      "bytes": 3344
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/policies/lru.py",
+      "bytes": 6041
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/shared_offload_region.py",
+      "bytes": 16323
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/spec.py",
+      "bytes": 8871
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/cpu/swap_blocks_triton.py",
+      "bytes": 2475
+    },
+    {
+      "path": "src/base/vllm/v1/kv_offload/factory.py",
+      "bytes": 2603
+    },
+    {
+      "path": "src/base/vllm/v1/outputs.py",
+      "bytes": 14974
+    },
+    {
+      "path": "src/base/vllm/v1/request.py",
+      "bytes": 16160
+    },
+    {
+      "path": "src/base/vllm/v1/worker/gpu/async_utils.py",
+      "bytes": 10728
+    },
+    {
+      "path": "src/base/vllm/v1/worker/gpu/model_runner.py",
+      "bytes": 103909
+    },
+    {
+      "path": "src/base/vllm/v1/worker/mamba_utils.py",
+      "bytes": 72682
+    },
+    {
+      "path": "src/configuration_reference.txt",
+      "bytes": 2261
+    },
+    {
+      "path": "src/context/vllm/v1/core/exp317_prefix_trace.py",
+      "bytes": 4487
+    },
+    {
+      "path": "src/context/vllm/v1/core/gdn_final_state_cache.py",
+      "bytes": 10939
+    },
+    {
+      "path": "src/final/vllm/distributed/kv_transfer/kv_connector/utils.py",
+      "bytes": 24890
+    },
+    {
+      "path": "src/final/vllm/distributed/kv_transfer/kv_connector/v1/base.py",
+      "bytes": 26923
+    },
+    {
+      "path": "src/final/vllm/distributed/kv_transfer/kv_connector/v1/offloading/canonical_mapping.py",
+      "bytes": 16883
+    },
+    {
+      "path": "src/final/vllm/distributed/kv_transfer/kv_connector/v1/offloading/common.py",
+      "bytes": 3357
+    },
+    {
+      "path": "src/final/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py",
+      "bytes": 13637
+    },
+    {
+      "path": "src/final/vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py",
+      "bytes": 89131
+    },
+    {
+      "path": "src/final/vllm/distributed/kv_transfer/kv_connector/v1/offloading/worker.py",
+      "bytes": 17270
+    },
+    {
+      "path": "src/final/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py",
+      "bytes": 10242
+    },
+    {
+      "path": "src/final/vllm/v1/core/block_pool.py",
+      "bytes": 35961
+    },
+    {
+      "path": "src/final/vllm/v1/core/kv_cache_coordinator.py",
+      "bytes": 47449
+    },
+    {
+      "path": "src/final/vllm/v1/core/kv_cache_manager.py",
+      "bytes": 41742
+    },
+    {
+      "path": "src/final/vllm/v1/core/kv_cache_utils.py",
+      "bytes": 118043
+    },
+    {
+      "path": "src/final/vllm/v1/core/sched/async_scheduler.py",
+      "bytes": 3283
+    },
+    {
+      "path": "src/final/vllm/v1/core/sched/scheduler.py",
+      "bytes": 158382
+    },
+    {
+      "path": "src/final/vllm/v1/core/single_type_kv_cache_manager.py",
+      "bytes": 132326
+    },
+    {
+      "path": "src/final/vllm/v1/core/spec_reply_checkpoint.py",
+      "bytes": 20901
+    },
+    {
+      "path": "src/final/vllm/v1/core/spec_reply_offload.py",
+      "bytes": 34157
+    },
+    {
+      "path": "src/final/vllm/v1/executor/abstract.py",
+      "bytes": 16290
+    },
+    {
+      "path": "src/final/vllm/v1/executor/multiproc_executor.py",
+      "bytes": 45224
+    },
+    {
+      "path": "src/final/vllm/v1/kv_cache_interface.py",
+      "bytes": 60618
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/base.py",
+      "bytes": 21930
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/config.py",
+      "bytes": 3250
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/common.py",
+      "bytes": 944
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/gpu_worker.py",
+      "bytes": 43421
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/manager.py",
+      "bytes": 17826
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/policies/arc.py",
+      "bytes": 7807
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/policies/base.py",
+      "bytes": 5204
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/policies/factory.py",
+      "bytes": 3344
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/policies/lru.py",
+      "bytes": 6041
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/shared_offload_region.py",
+      "bytes": 16323
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/spec.py",
+      "bytes": 8871
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/cpu/swap_blocks_triton.py",
+      "bytes": 2475
+    },
+    {
+      "path": "src/final/vllm/v1/kv_offload/factory.py",
+      "bytes": 2603
+    },
+    {
+      "path": "src/final/vllm/v1/outputs.py",
+      "bytes": 14974
+    },
+    {
+      "path": "src/final/vllm/v1/request.py",
+      "bytes": 16160
+    },
+    {
+      "path": "src/final/vllm/v1/worker/gpu/async_utils.py",
+      "bytes": 11265
+    },
+    {
+      "path": "src/final/vllm/v1/worker/gpu/model_runner.py",
+      "bytes": 104511
+    },
+    {
+      "path": "src/final/vllm/v1/worker/mamba_utils.py",
+      "bytes": 73145
+    },
+    {
+      "path": "src/final/vllm/v1/worker/spec_reply_checkpoint.py",
+      "bytes": 24260
+    },
+    {
+      "path": "src/install.py",
+      "bytes": 4794
+    },
+    {
+      "path": "src/source_map.json",
+      "bytes": 17608
+    },
+    {
+      "path": "tests/test_checkpoint.py",
+      "bytes": 6375
+    },
+    {
+      "path": "tests/test_host_cache.py",
+      "bytes": 3041
+    },
+    {
+      "path": "tests/test_install.py",
+      "bytes": 2458
+    },
+    {
+      "path": "tests/test_layout_and_capacity.py",
+      "bytes": 5041
+    },
+    {
+      "path": "tests/test_memory_watch.py",
+      "bytes": 2974
+    },
+    {
+      "path": "tests/test_snapshot_default.py",
+      "bytes": 2979
+    },
+    {
+      "path": "tests/test_store_boundary.py",
+      "bytes": 4402
+    }
+  ]
+}

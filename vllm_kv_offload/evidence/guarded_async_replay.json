@@ -1,0 +1,66 @@
+{
+  "schema": "p525.transfer-guard-diagnostic.v1",
+  "observed_et": "2026-10-28 02:55 EDT",
+  "status": "completed",
+  "diagnostic_only": true,
+  "guarded_replay": {
+    "workers": 12,
+    "elapsed_s": 600.0198161660228,
+    "turn_records": 32,
+    "error_count": 0,
+    "workload": "recorded_full_history"
+  },
+  "transfer_guard": {
+    "removed_on_all_ranks": true,
+    "ranks": [
+      {
+        "rank": 0,
+        "handlers_removed": true
+      },
+      {
+        "rank": 1,
+        "handlers_removed": true
+      },
+      {
+        "rank": 2,
+        "handlers_removed": true
+      },
+      {
+        "rank": 3,
+        "handlers_removed": true
+      }
+    ],
+    "rank_traces": [
+      {
+        "sha256": "ca96158b5b8b06689bb2c4d22e515a5abb9c1d59b7be6c273429a464233dfa8e",
+        "records": 1464,
+        "descriptors": 16571,
+        "range_errors": 0
+      },
+      {
+        "sha256": "fc73f8ee6dc8fa13e1fa1ff2101f9846d468fab9c401c67a52a73af396eae472",
+        "records": 1464,
+        "descriptors": 16571,
+        "range_errors": 0
+      },
+      {
+        "sha256": "f9c6b17ce8a066d31aa4195bea3b3cd75d842348f5f355165f1748fd6d17c4b2",
+        "records": 1464,
+        "descriptors": 16571,
+        "range_errors": 0
+      },
+      {
+        "sha256": "1a5cb009c5610e17f304e9e53e44f39cf2081b85ecdd75257f405ee7793c427a",
+        "records": 1464,
+        "descriptors": 16571,
+        "range_errors": 0
+      }
+    ]
+  },
+  "qualification": "Guarded replay is diagnostic only. Guard removal is verified for all ranks. Normal throughput runs occur only after guard removal; this receipt is not throughput evidence.",
+  "provenance": {
+    "source_label": "throughput/transfer_guard_diagnostic_006.json",
+    "source_sha256": "c949a41ad3ae7f41d61ef6a1d42767b835d4f0af606176976631a9db51ac2885",
+    "kind": "redacted extract; not a new GPU run"
+  }
+}

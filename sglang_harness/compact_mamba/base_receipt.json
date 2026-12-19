@@ -1,0 +1,15 @@
+{
+  "canonical_base_commit": "c7015c854dfb9ddc524f930fee22fabb1c4dc10a",
+  "files": {
+    "sglang/srt/managers/schedule_batch.py": "ab4115661a53c27d39de7bfdbb5e48bd5e20f5a3398b4b6b992c1695da215634",
+    "sglang/srt/managers/schedule_policy.py": "5adfffa1cba6202884937ceadacffa6513b11c937fa5c4fc01cf7370b76decb0",
+    "sglang/srt/mem_cache/allocation.py": "79d5c142c309a1a8153310da44dfe5cc21a93e2b6abd6e859878ac1179baf666",
+    "sglang/srt/mem_cache/kv_cache_configurator.py": "585989bc9054c1a8a6f401a0ea160d30b2b222f12625301c51cd1230edcb85ea",
+    "sglang/srt/mem_cache/unified_cache/components/mamba_component.py": "f529c0f966ff9bd69dcb27b79ae6b20d18eaa43860095b1585900f0771fb6a5d",
+    "sglang/srt/mem_cache/unified_radix_cache.py": "9201c89377622efa281c9a9841e68bd96c31c110fee476331c7218749a026659",
+    "sglang/srt/server_args.py": "da26607f11155dfc0930a1f5a9725582a80d6ec03982470eddf265378f5f9d44"
+  },
+  "pair_split_manifest_sha256": "c82c41d536ea563ee9e0452e348fa2b099e5e3c25a58929a2f802e3b120d5116",
+  "schema_version": 1,
+  "source": "Canonical composition base: pair-split patch output for overlapping paths; exact pinned runtime fixture for other paths."
+}

@@ -1,0 +1,54 @@
+{
+  "status": "PASS_EXACT_RELOAD_DIAGNOSTIC",
+  "source_sha256": "46bf8630a8a3c0c7681e410c2259f17b4865003ccfa0839f171dc0e17dfa0d37",
+  "histories": 4,
+  "output_token_ids_equal": 512,
+  "recorded_logprobs_equal": 16,
+  "store_completions": 84,
+  "load_completions": 4,
+  "natural_eviction_proof": false,
+  "throughput_gate_pass": false,
+  "rows": [
+    {
+      "id": "history_1",
+      "output_token_ids_equal": 128,
+      "recorded_logprobs_equal": 4,
+      "prompt_tokens": 3602,
+      "resident_cached_tokens": 3584,
+      "reloaded_cached_tokens": 3584,
+      "reload_ttft_s": 0.09041915903799236
+    },
+    {
+      "id": "history_2",
+      "output_token_ids_equal": 128,
+      "recorded_logprobs_equal": 4,
+      "prompt_tokens": 10770,
+      "resident_cached_tokens": 10752,
+      "reloaded_cached_tokens": 10752,
+      "reload_ttft_s": 0.1235955290030688
+    },
+    {
+      "id": "history_3",
+      "output_token_ids_equal": 128,
+      "recorded_logprobs_equal": 4,
+      "prompt_tokens": 7185,
+      "resident_cached_tokens": 7168,
+      "reloaded_cached_tokens": 7168,
+      "reload_ttft_s": 0.10262344288639724
+    },
+    {
+      "id": "history_4",
+      "output_token_ids_equal": 128,
+      "recorded_logprobs_equal": 4,
+      "prompt_tokens": 8978,
+      "resident_cached_tokens": 8960,
+      "reloaded_cached_tokens": 8960,
+      "reload_ttft_s": 0.10140433115884662
+    }
+  ],
+  "provenance": {
+    "source_label": "reload_fix/fixed_four_history_verified.json",
+    "source_sha256": "72390259fd61c957eb6f4ada118adda333bd0191beca8cbf8e440139b4c078f5",
+    "kind": "redacted extract; not a new GPU run"
+  }
+}
